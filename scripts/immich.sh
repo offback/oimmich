@@ -206,13 +206,22 @@ cmd_check() {
   if (( people_count > 0 )); then
     resolve_people
     printf 'people  %s selected  (asset.read ok)\n' "${#PERSON_IDS[@]}"
-    local pid found
+    # person.read may be missing (UUIDs do not need it), so the names are a
+    # best-effort label on the id rather than the thing being tested.
+    local pid found label names_json=""
+    names_json=$(api_get '/api/people?size=1000' 2>/dev/null) || names_json=""
     for pid in "${PERSON_IDS[@]}"; do
       # A UUID that matches nothing is silently empty server-side, so this is the
       # only place a typo surfaces: filter on it alone and count the answer.
       found=$(api_post /api/search/metadata \
                 "$(jq -cn --arg p "$pid" '{size:1, filter:{personIds:{any:[$p]}}}')" |
               jq -r '.assets.items | length') || found=unknown
+      label=""
+      if [[ -n $names_json ]]; then
+        label=$(jq -r --arg p "$pid" \
+          '(.people // .) | map(select(.id == $p) | .name) | .[0] // ""' <<<"$names_json" 2>/dev/null) || label=""
+      fi
+      [[ -n $label ]] && pid="$pid ($label)"
       if [[ $found == 0 ]]; then
         printf '        %s  no photos - check this UUID\n' "$pid"
       elif [[ $found == unknown ]]; then
