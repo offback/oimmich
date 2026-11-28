@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""One photo fetch: the preview, and the fullsize redirect behind it.
+
+Immich answers `?size=fullsize` with a 302 whose Location is either relative to
+the request path (`original?` — what the reference server does) or an absolute,
+signed object-storage URL. curl -L would follow both while carrying the
+`x-api-key` header, so the fetch follows them by hand: same server, re-request
+with the key; any other host, refuse. These cases assert exactly that.
+"""
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fake_immich
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = REPO / "scripts" / "immich.sh"
+ASSET = "aaaaaaaa-0000-4000-8000-000000000001"
+THUMB_BYTES = len(((pathlib.Path(__file__).resolve().parent / "assets" / "thumb.jpg")).read_bytes())
+
+CONFIG = """return {{
+  server = {{ url = "http://127.0.0.1:{port}", api_key_file = "{key}" }},
+  source = {{ mode = "newest" }},
+  sizing = {{ quality = "{quality}" }},
+  display = {{ seconds_per_photo = 3, idle_seconds = 0 }},
+  cache = {{ dir = "{cache}" }},
+}}
+"""
+
+
+class FullsizeFetch(unittest.TestCase):
+    def setUp(self):
+        for tool in ("lua", "jq", "curl"):
+            if shutil.which(tool) is None:
+                self.skipTest("%s is not on PATH" % tool)
+        self.server, self.port = fake_immich.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def run_fetch(self, quality="preview", redirect=None):
+        """Fetch one asset. Returns (returncode, stdout, stderr, cached files)."""
+        self.server.fullsize_redirect = redirect
+        self.server.requests_seen.clear()
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="oimmich-fetch-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        key_file = tmp / "key"
+        key_file.write_text("KEY-A\n")
+        cache = tmp / "cache"
+        cache.mkdir()
+        config = tmp / "config.lua"
+        config.write_text(CONFIG.format(port=self.port, key=key_file,
+                                       quality=quality, cache=cache))
+        proc = subprocess.run(["bash", str(SCRIPT), "fetch", str(config), ASSET],
+                              capture_output=True, text=True, timeout=60)
+        images = sorted(p.name for p in (cache / "img").glob("*")
+                        if p.suffix != ".json") if (cache / "img").exists() else []
+        return proc.returncode, proc.stdout, proc.stderr, images
+
+    def test_preview_is_fetched_without_a_redirect(self):
+        rc, out, err, images = self.run_fetch()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(images, [ASSET + ".jpg"], err)
+        self.assertEqual(len(out.splitlines()), 2, out)   # path + caption json
+
+    def test_a_relative_fullsize_redirect_is_followed_on_the_same_host(self):
+        # What im.gearcc.com actually answers: `location: original?`, no leading
+        # slash, resolved against /api/assets/<id>/thumbnail.
+        rc, out, err, images = self.run_fetch(quality="fullsize", redirect="original?")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(images, [ASSET + ".jpg"], err)
+        self.assertIn("/api/assets/%s/original" % ASSET,
+                      "\n".join(self.server.requests_seen))
+
+    def test_an_absolute_redirect_to_the_same_host_is_followed(self):
+        rc, out, err, images = self.run_fetch(
+            quality="fullsize",
+            redirect="http://127.0.0.1:%d/api/assets/%s/original" % (self.port, ASSET))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(images, [ASSET + ".jpg"], err)
+
+    def test_a_redirect_to_another_host_is_refused_before_any_request(self):
+        # The key must not travel to a signed S3 URL or anywhere else. The second
+        # server is there to prove nothing was sent to it.
+        other, other_port = fake_immich.start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        rc, out, err, images = self.run_fetch(
+            quality="fullsize",
+            redirect="http://127.0.0.1:%d/steal-key" % other_port)
+        self.assertNotEqual(rc, 0, "an off-server redirect must fail loudly")
+        self.assertIn("another host", err)
+        self.assertEqual(images, [], "nothing may be cached from a refused redirect")
+        self.assertEqual(other.requests_seen, [],
+                         "the api key must never be sent to the redirect target")
+
+    def test_a_redirect_loop_is_bounded(self):
+        rc, out, err, images = self.run_fetch(quality="fullsize",
+                                              redirect="/api/assets/%s/thumbnail?size=fullsize" % ASSET)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("redirect", err.lower())
+        self.assertEqual(images, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

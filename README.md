@@ -40,7 +40,9 @@ with your own user permissions.
 `immich.sh` uses `curl` for HTTP and `jq` for JSON, plus coreutils (`mkdir`,
 `mv`, `find`, `du`, `stat`, `touch`, `sha256sum`, `date`). It writes only inside
 `cache.dir`, and reads the API key from `server.api_key_file` (`0600`) to send
-it as an `x-api-key` header to `server.url` and nowhere else.
+it as an `x-api-key` header to `server.url` and nowhere else. A download that
+Immich redirects off `server.url` — a signed object-storage URL, say — is refused
+rather than followed, so the key cannot be carried to a third host.
 
 One thing worth knowing: **`config.lua` is executed, not parsed.**
 `config-to-json.lua` calls `dofile` on it, so it can run any Lua, `os.execute`
@@ -70,7 +72,7 @@ In Immich: *Account Settings → API Keys → New API Key*, with these permissio
 | `asset.view` | fetching the image files (thumbnails/previews) |
 | `album.read` | listing albums, reading a chosen album |
 | `person.read` | only if `source.people` names people instead of using their UUIDs |
-| `asset.download` | only if you set `sizing.quality = "fullsize"` |
+| `asset.download` | only if you set `sizing.quality = "fullsize"`: Immich answers a fullsize request with a redirect to the original file, and that is a different permission |
 
 Nothing else: no admin scopes, no write/upload/delete. The key never goes in this
 repo or in the config file — it lives in its own `0600` file:
@@ -180,7 +182,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `display.ken_burns` | `true` | Very slow zoom while a photo is up |
 | `display.order` | `shuffle` | `shuffle` or `sequential` |
 | `display.prefetch` | `3` | Photos downloaded ahead of the one on screen |
-| `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels) |
+| `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels; needs `asset.download`, Immich redirects fullsize to the original) |
 | `sizing.fill` | `blur` | What fills the uncovered space: `blur`, `black`, `solid` |
 | `sizing.blur_strength` | `0.8` | `0`–`1.5` |
 | `sizing.darken` | `0.12` | How much the blurred fill is dimmed, `0`–`0.9` |
@@ -274,6 +276,8 @@ Cache and key are yours to keep or delete:
 | `check` prints `no photos - check this UUID` for a person | that UUID matches nothing, or every photo of that person is a video | copy the UUID again from the person's page in Immich (`…/people/<uuid>`) |
 | `cannot list people: names in source.people need person.read` | a name was used and the key cannot read `/api/people` | use the person's UUID instead, or add `person.read` to the key |
 | `person not found: <name>` | the name in `source.people` matches no named person (unnamed face clusters have no name) | use the UUID |
+| `download failed for <id> (http 403) - fullsize needs asset.download on the key` | `sizing.quality = "fullsize"` and the key lacks `asset.download`; Immich redirects a fullsize request to `/original`, which wants that permission | add `asset.download`, or leave `quality` at `preview` |
+| `refusing to follow the download redirect … another host` | Immich served a redirect off `server.url` (object storage, a CDN) | deliberate: the `x-api-key` header is never sent to a third host. Use `preview`, or keep originals on the Immich host |
 | 404 on individual photos | Immich has no media for that asset: skipped, and remembered for the session so it is not re-probed on every refill (`skip-missing-media`) |
 | Every photo is skipped, then `hidden: no-usable-assets` | every asset in the list answered 404 | the `skip-missing-media` lines name them; a restart probes each once |
 | `download interrupted for <id> (curl exit N)` or `short read` | the transfer did not finish — timeout, dropped connection, a proxy closing early | nothing is cached; the next attempt starts clean |

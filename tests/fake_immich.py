@@ -77,11 +77,29 @@ class FakeImmich(ThreadingHTTPServer):
     """Threaded, with the per-run list delay kept on the server object."""
 
     daemon_threads = True
-    slow = 0.0
+    slow: float = 0.0
+    # What `?size=fullsize` answers with: None = serve the image, otherwise a
+    # Location to redirect to. Real Immich 302s to `original?` (or to a signed
+    # object-storage URL when originals live in S3), so the fetch has to resolve
+    # both shapes.
+    fullsize_redirect: str | None = None
+    # Every path this server was asked for, so a test can prove a request was
+    # never made -- e.g. that the api key was not sent to a foreign host.
+    requests_seen: list[str]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.requests_seen = []
+        self.fullsize_redirect = None
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    @property
+    def srv(self) -> FakeImmich:
+        """self.server, with the per-run state this fake hangs on it."""
+        return self.server  # type: ignore[return-value]
 
     # the harness prints its own assertions; access logs are noise
     def log_message(self, format, *args):  # noqa: A002 - signature is Qt's
@@ -112,8 +130,8 @@ class Handler(BaseHTTPRequestHandler):
         finished = int(request.get("page") or 1) > 1 or bool(request.get("cursor"))
         # Only the first page is slow: the point is a list that is still running
         # when the key file changes, not a slow walk.
-        if self.server.slow and not finished:
-            time.sleep(self.server.slow)
+        if self.srv.slow and not finished:
+            time.sleep(self.srv.slow)
         assets = [] if finished else LIBS.get(self.headers.get("x-api-key", ""), [])
         # filter.personIds.any, the one filter these tests configure. Other keys
         # are ignored rather than emulated: album behaviour is tested against a
@@ -125,6 +143,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(asset_payload(assets))
 
     def do_GET(self):
+        self.srv.requests_seen.append(self.path)
         if self.path.startswith("/api/server/version"):
             self._json({"major": 3, "minor": 4, "patch": 0})
             return
@@ -139,6 +158,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json([])
             return
         if self.path.startswith("/api/assets/") and "/thumbnail" in self.path:
+            if self.srv.fullsize_redirect and "size=fullsize" in self.path:
+                self.send_response(302)
+                self.send_header("location", self.srv.fullsize_redirect)
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("content-type", "image/jpeg")
+            self.send_header("content-length", str(len(THUMBNAIL)))
+            self.end_headers()
+            self.wfile.write(THUMBNAIL)
+            return
+        if self.path.startswith("/api/assets/") and "/original" in self.path:
+            if "x-api-key" not in {k.lower() for k in self.headers.keys()}:
+                self._json({"message": "Missing required permission: asset.download"}, 403)
+                return
             self.send_response(200)
             self.send_header("content-type", "image/jpeg")
             self.send_header("content-length", str(len(THUMBNAIL)))

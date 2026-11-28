@@ -480,15 +480,53 @@ cmd_fetch() {
     return 0
   fi
 
-  local tmp hdr code ctype clen rc=0 got
+  local tmp hdr code ctype clen rc=0 got target hops=0
   tmp=$(mktemp "$IMG_DIR/.$id.XXXXXX")
   hdr=$(mktemp)
+  target="$URL/api/assets/$id/thumbnail?size=$QUALITY"
   # curl's exit status is the only proof the transfer finished. -w still prints
   # 200 for a body cut short by --max-time or a dropped connection, and such a
   # file passed the size check and then stayed in the cache for good: a corrupt
   # photo, served as if it were a cache hit, forever.
-  code=$("${CURL_BASE[@]}" -o "$tmp" -D "$hdr" -w '%{http_code}' \
-         "$URL/api/assets/$id/thumbnail?size=$QUALITY") || rc=$?
+  #
+  # `?size=fullsize` is answered with a redirect -- `location: original?` here,
+  # and a signed object-storage URL when Immich keeps originals in S3. Follow it
+  # by hand rather than with curl -L: -L carries every custom header, the api key
+  # included, to whatever host the Location names. A redirect that stays on this
+  # server is re-requested with the key; anything else is refused, because the
+  # key must never leave server.url.
+  while :; do
+    : > "$tmp"
+    rc=0
+    code=$("${CURL_BASE[@]}" -o "$tmp" -D "$hdr" -w '%{http_code}' "$target") || rc=$?
+    # Only redirects are worth following; 404 and curl failures are answers.
+    [[ $rc == 0 && $code == 30[1278] ]] || break
+    local loc next base
+    loc=$(awk 'BEGIN{IGNORECASE=1} /^location:/ { sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit }' "$hdr")
+    if [[ $loc == http://* || $loc == https://* ]]; then
+      if [[ $loc == "$URL/"* ]]; then
+        next=$loc
+      else
+        rm -f "$tmp" "$hdr"
+        die "refusing to follow the download redirect for $id to another host (${loc%%\?*}): the api key must not leave $URL"
+      fi
+    elif [[ $loc == /* ]]; then
+      next="$URL$loc"
+    elif [[ -n $loc ]]; then
+      # Relative to the requested path: /api/assets/<id>/thumbnail -> .../original
+      base=${target%%\?*}
+      next="${base%/*}/$loc"
+    else
+      rm -f "$tmp" "$hdr"
+      die "download redirect for $id carries no Location"
+    fi
+    hops=$((hops + 1))
+    if (( hops > 3 )); then
+      rm -f "$tmp" "$hdr"
+      die "download redirect loop for $id after $hops hops"
+    fi
+    target=$next
+  done
   ctype=$(awk 'BEGIN{IGNORECASE=1} /^content-type:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
   clen=$(awk 'BEGIN{IGNORECASE=1} /^content-length:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
   rm -f "$hdr"
@@ -502,6 +540,13 @@ cmd_fetch() {
   if (( rc != 0 )); then
     rm -f "$tmp"
     die "download interrupted for $id (curl exit $rc)"
+  fi
+  if [[ $code == 403 ]]; then
+    rm -f "$tmp"
+    if [[ $QUALITY == "fullsize" ]]; then
+      die "download failed for $id (http 403) - fullsize needs asset.download on the key"
+    fi
+    die "download failed for $id (http 403) - asset.view is missing from the key"
   fi
   [[ $code == 200 ]] || { rm -f "$tmp"; die "download failed for $id (http $code)"; }
   [[ -n $ctype ]] || ctype=image/jpeg
