@@ -164,8 +164,14 @@ resolve_people() {
       looked=1
     fi
     local -a matched=()
-    mapfile -t matched < <(jq -r --arg n "$ref" \
-      '(.people // .)[] | select(.name == $n) | .id' <<<"$all_people")
+    # Immich's own labels are not tidy: "Aunt Arlene " and "Skip " carry trailing
+    # spaces, and people type "connie" when the cluster is "Connie". Compare
+    # trimmed and case-insensitively, or the name silently matches nobody.
+    mapfile -t matched < <(jq -r --arg n "$ref" '
+      ($n | ascii_downcase | gsub("^\\s+|\\s+$"; "")) as $want
+      | (.people // .)[]
+      | select(.name != null and (.name | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == $want)
+      | .id' <<<"$all_people")
     # Several people can carry one name, exactly like albums: take every match.
     (( ${#matched[@]} > 0 )) ||
       die "person not found: $ref (unnamed faces have no name to match; use the UUID from that person's page in Immich)"

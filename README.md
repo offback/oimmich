@@ -206,8 +206,11 @@ Open the person in Immich and copy the UUID from the address bar
 existing permissions. **Names work too** (`people = {"Haylie"}`), but a name has
 to be looked up in `/api/people`, so the key also needs `person.read`; without
 it the plugin stops with a message saying so rather than silently matching
-nobody. Several people are a union (photos with any of them), and setting
-`albums` as well narrows it further: those albums, of those people.
+nobody. Names are compared trimmed and case-insensitively, because Immich keeps
+labels as typed (`"Aunt Arlene "`), and two clusters can share a name — every
+match is taken, like albums. Several people are a union (photos with any of
+them), and setting `albums` as well narrows it further: those albums, of those
+people.
 
 `immich.sh check` verifies each person and says `no photos - check this UUID`
 when one matches nothing — worth running after pasting UUIDs, because the search

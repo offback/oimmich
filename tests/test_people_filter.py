@@ -129,6 +129,16 @@ class PeopleFilter(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("source.people must be a list", err)
 
+    def test_names_ignore_case_and_padding(self):
+        # Immich labels arrive as typed: "Connie " with a trailing space, and a
+        # user writes "connie". An exact comparison would match nobody.
+        rc, ids, err = self.run_list(people=["connie"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ids, [A1], err)
+        rc, ids, err = self.run_list(people=[" HAYLIE "])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ids, [A1], err)
+
     def test_a_selection_that_matches_nothing_says_so(self):
         rc, ids, err = self.run_list(people=["00000000-0000-4000-8000-000000000000"])
         self.assertEqual(rc, 0, err)

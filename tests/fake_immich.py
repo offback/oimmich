@@ -44,13 +44,16 @@ LIBS = {
 # asset id so the libraries above stay readable; an asset with no entry has no
 # recognised faces, exactly like a screenshot.
 ASSET_PEOPLE = {
-    "aaaaaaaa-0000-4000-8000-000000000001": ["dddddddd-0000-4000-8000-00000000000a"],
+    "aaaaaaaa-0000-4000-8000-000000000001": ["dddddddd-0000-4000-8000-00000000000a",
+                                             "dddddddd-0000-4000-8000-00000000000c"],
     "aaaaaaaa-0000-4000-8000-000000000002": ["dddddddd-0000-4000-8000-00000000000b"],
     "cccccccc-0000-4000-8000-000000000001": ["dddddddd-0000-4000-8000-00000000000a"],
 }
 PERSON_NAMES = {
     "dddddddd-0000-4000-8000-00000000000a": "Haylie",
     "dddddddd-0000-4000-8000-00000000000b": "Sam",
+    # Immich keeps whatever was typed, trailing space and all.
+    "dddddddd-0000-4000-8000-00000000000c": "Connie ",
 }
 # Keys whose person.read is granted. The others get Immich's 403 body, which is
 # what a name lookup has to report instead of quietly matching nobody.
