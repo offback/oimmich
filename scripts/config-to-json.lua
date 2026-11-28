@@ -18,6 +18,7 @@ local DEFAULTS = {
   },
   source = {
     albums = {},
+    people = {},
     mode = "shuffle",
     stills_only = true,
     from = nil,
@@ -174,6 +175,22 @@ local function validate(cfg, errors)
       "source.albums must be a list of album names or IDs, got %s (use {} for every photo)",
       type(cfg.source.albums))
   end
+  -- Same guard for people: a bare UUID string ("people = \"<uuid>\"") would
+  -- otherwise be read as "no selection", which on the idle screen means the
+  -- whole library instead of two people.
+  if not is_array(cfg.source.people) then
+    errors[#errors + 1] = string.format(
+      "source.people must be a list of person names or IDs, got %s (use {} for everyone)",
+      type(cfg.source.people))
+  else
+    for i, v in ipairs(cfg.source.people) do
+      if type(v) ~= "string" or v == "" then
+        errors[#errors + 1] = string.format(
+          "source.people[%d] must be a non-empty name or UUID, got %s", i,
+          type(v) == "string" and "\"\"" or type(v))
+      end
+    end
+  end
 end
 
 -- Expand a leading ~ so scripts get absolute paths; $HOME is the only expansion
@@ -255,6 +272,7 @@ local function main(argv)
   -- would silently select every photo the key can read, which on the idle
   -- display is a privacy problem rather than a typo.
   if cfg.source.albums == nil then cfg.source.albums = {} end
+  if cfg.source.people == nil then cfg.source.people = {} end
   validate(cfg, errors)
 
   cfg.server.api_key_file = expand_home(cfg.server.api_key_file)

@@ -69,6 +69,7 @@ In Immich: *Account Settings → API Keys → New API Key*, with these permissio
 | `asset.read` | listing photos, timestamps, EXIF |
 | `asset.view` | fetching the image files (thumbnails/previews) |
 | `album.read` | listing albums, reading a chosen album |
+| `person.read` | only if `source.people` names people instead of using their UUIDs |
 | `asset.download` | only if you set `sizing.quality = "fullsize"` |
 
 Nothing else: no admin scopes, no write/upload/delete. The key never goes in this
@@ -141,7 +142,7 @@ opacity take effect on the next frame.
 
 Three exceptions worth knowing:
 
-- Changing `source.*` (albums, date window, order) rebuilds the photo list,
+- Changing `source.*` (albums, people, date window, order) rebuilds the photo list,
   which walks your whole library: expect a pause of a few seconds for a curated
   album, a minute or so for a very large library. It happens on save, not after
   `cache.refresh_minutes`.
@@ -169,6 +170,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `server.api_key_file` | `~/.config/omarchy/oimmich/api-key` | Path to the key file, `0600` |
 | `server.verify_tls` | `true` | `false` only for a self-signed cert |
 | `source.albums` | `{}` (whole library) | Album names or UUIDs |
+| `source.people` | `{}` (everyone) | Person names or UUIDs: only photos those faces appear in |
 | `source.mode` | `shuffle` | `shuffle`, `newest`, `oldest` |
 | `source.stills_only` | `true` | Skip videos and live-photo motion |
 | `source.from` / `.to` | `nil` | ISO date range, e.g. `"2024-01-01"` |
@@ -188,6 +190,29 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `cache.dir` | `~/.cache/oimmich` | Image + manifest cache |
 | `cache.max_gb` | `2` | Cache size cap, evicted oldest-first. Eviction runs at startup, then every six hours |
 | `cache.refresh_minutes` | `60` | How often the photo list is refreshed. A change to `source.*` still rebuilds immediately |
+
+### Only the photos of certain people
+
+Immich already knows the faces, so the plugin can ask for just those photos:
+
+```lua
+source = {
+  people = {"<person-uuid>", "<person-uuid>"},
+}
+```
+
+Open the person in Immich and copy the UUID from the address bar
+(`…/people/<uuid>`) — that is the whole setup, and it works with the key's
+existing permissions. **Names work too** (`people = {"Haylie"}`), but a name has
+to be looked up in `/api/people`, so the key also needs `person.read`; without
+it the plugin stops with a message saying so rather than silently matching
+nobody. Several people are a union (photos with any of them), and setting
+`albums` as well narrows it further: those albums, of those people.
+
+`immich.sh check` verifies each person and says `no photos - check this UUID`
+when one matches nothing — worth running after pasting UUIDs, because the search
+API answers an unknown (but well-formed) UUID with an empty result rather than
+an error.
 
 Minimal working config:
 
@@ -243,6 +268,9 @@ Cache and key are yours to keep or delete:
 | --- | --- |
 | Photo list loads, every image 403s | `asset.view` missing from the key |
 | `check` fails at the albums line | `album.read` missing, or the key is wrong |
+| `check` prints `no photos - check this UUID` for a person | that UUID matches nothing, or every photo of that person is a video | copy the UUID again from the person's page in Immich (`…/people/<uuid>`) |
+| `cannot list people: names in source.people need person.read` | a name was used and the key cannot read `/api/people` | use the person's UUID instead, or add `person.read` to the key |
+| `person not found: <name>` | the name in `source.people` matches no named person (unnamed face clusters have no name) | use the UUID |
 | 404 on individual photos | Immich has no media for that asset: skipped, and remembered for the session so it is not re-probed on every refill (`skip-missing-media`) |
 | Every photo is skipped, then `hidden: no-usable-assets` | every asset in the list answered 404 | the `skip-missing-media` lines name them; a restart probes each once |
 | `download interrupted for <id> (curl exit N)` or `short read` | the transfer did not finish — timeout, dropped connection, a proxy closing early | nothing is cached; the next attempt starts clean |
@@ -254,8 +282,9 @@ Cache and key are yours to keep or delete:
 | Bar and notifications vanish | plugin threw inside the shell: `omarchy restart shell`, then report it |
 | Config changes ignored | check the shell console for `oimmich config errors:` |
 | Photos never appear, log says `manifest unreadable` | the fetch script failed; the `oimmich manifest stderr:` line right after it says why — usually a wrong `server.api_key_file` |
-| `manifest hit the 400 page cap` | the library is bigger than 400 pages of 1000, or paging is looping: the build now fails instead of caching a prefix | narrow `source.albums` or the date window, or raise the cap in `scripts/immich.sh` |
-| Every photo appears after editing `source.albums` | the value is not a list — `albums = "Camera"` is rejected instead of being read as "everything" | `oimmich config errors: source.albums must be a list …` |
+| `manifest hit the 400 page cap` | the library is bigger than 400 pages of 1000, or paging is looping: the build now fails instead of caching a prefix | narrow `source.albums`, `source.people` or the date window, or raise the cap in `scripts/immich.sh` |
+| Every photo appears after editing `source.albums` / `source.people` | the value is not a list — `albums = "Camera"` or `people = "<uuid>"` is rejected instead of being read as "everything" | `config errors: source.albums must be a list …` / `source.people must be a list …` |
+| Console says `the source selection matched no photos` | `albums` + `people` together selected nothing, or a person UUID is wrong | run `immich.sh check`, which tests each person on its own |
 | Slideshow gives up and stays away for five minutes | five consecutive download failures, so the server is unreachable: `fetch-failed:1 (5/5)`, then `fetch-cooldown: 5min` and `hidden: fetch-failures`. It tries again after the cooldown |
 
 Config and script problems are reported on the shell's console

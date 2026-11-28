@@ -36,7 +36,13 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # the new key to the old server. One snapshot makes that impossible.
 SNAP=""
 if [[ $CFG == *.lua ]]; then
-  merged=$(lua "$SCRIPT_DIR/config-to-json.lua" "$CFG") || die "config loader failed: $CFG"
+  # On exit 2 the loader still prints the merged defaults *with* its error list,
+  # so report those rather than a bare "loader failed": the message is the only
+  # thing a user sees on the shell console.
+  if ! merged=$(lua "$SCRIPT_DIR/config-to-json.lua" "$CFG"); then
+    errs=$(jq -r '(.meta.errors // []) | join("; ")' <<<"$merged" 2>/dev/null) || errs=""
+    die "config errors: ${errs:-config loader failed: $CFG}"
+  fi
   errors=$(jq -r '(.meta.errors // []) | join("; ")' <<<"$merged")
   [[ -z $errors ]] || die "config errors: $errors"
   cache=$(jq -r '.config.cache.dir // empty' <<<"$merged")
@@ -69,6 +75,9 @@ ALBUMS=$(jq -c '.config.source.albums // []' <<<"$SNAP")
 # A malformed albums value would be read as "no selection"; refuse it rather
 # than quietly walking the whole library.
 jq -e 'type == "array"' <<<"$ALBUMS" >/dev/null || die "config source.albums must be a list"
+PEOPLE=$(jq -c '.config.source.people // []' <<<"$SNAP")
+# Same reasoning: a bare string here would otherwise be read as "everyone".
+jq -e 'type == "array"' <<<"$PEOPLE" >/dev/null || die "config source.people must be a list"
 
 [[ -r $KEY_FILE ]] || die "API key file not readable: $KEY_FILE (see README: create it 0600)"
 KEY=$(tr -d '[:space:]' < "$KEY_FILE")
@@ -122,6 +131,48 @@ api_get() { "${CURL[@]}" "$URL$1"; }
 
 api_post() { "${CURL[@]}" -H 'content-type: application/json' -d "$2" "$URL$1"; }
 
+# Person references may be UUIDs or names. A UUID costs nothing extra:
+# filter.personIds is covered by asset.read like any other filter. A name has to
+# be looked up in /api/people, which is person.read — so a name fails loudly when
+# that permission is missing instead of matching nobody and leaving the idle
+# screen blank.
+#
+# The result lands in the global PERSON_IDS rather than being printed for the
+# caller to read back through a pipe: `die` inside `mapfile -t x < <(resolve)`
+# only ends the subshell, and the caller would carry on with an empty filter --
+# that is, the whole library on an idle screen.
+PERSON_IDS=()
+
+resolve_people() {
+  PERSON_IDS=()
+  local count ref all_people="" looked=0
+  count=$(jq 'length' <<<"$PEOPLE")
+  (( count > 0 )) || return 0
+
+  while IFS= read -r ref; do
+    [[ -n $ref ]] || continue
+    if is_uuid "$ref"; then
+      PERSON_IDS+=("$ref")
+      continue
+    fi
+    if (( looked == 0 )); then
+      # One listing serves every name: the id is all the search needs.
+      all_people=$(api_get '/api/people?size=1000') ||
+        die "cannot list people: names in source.people need person.read (paste the person UUIDs instead, or add person.read to the key)"
+      jq -e '((.people // .) | type) == "array"' <<<"$all_people" >/dev/null ||
+        die "unexpected response from /api/people"
+      looked=1
+    fi
+    local -a matched=()
+    mapfile -t matched < <(jq -r --arg n "$ref" \
+      '(.people // .)[] | select(.name == $n) | .id' <<<"$all_people")
+    # Several people can carry one name, exactly like albums: take every match.
+    (( ${#matched[@]} > 0 )) ||
+      die "person not found: $ref (unnamed faces have no name to match; use the UUID from that person's page in Immich)"
+    PERSON_IDS+=("${matched[@]}")
+  done <<<"$(jq -r '.[] | select(type == "string")' <<<"$PEOPLE")"
+}
+
 # ---------------------------------------------------------------- check
 
 cmd_check() {
@@ -131,12 +182,40 @@ cmd_check() {
   printf 'version %s\n' "$version"
 
   local albums
-  albums=$(api_get /api/albums) || die "album.read missing or key rejected"
-  printf 'albums  %s  (album.read ok)\n' "$(jq 'length' <<<"$albums")"
+  if albums=$(api_get /api/albums); then
+    printf 'albums  %s  (album.read ok)\n' "$(jq 'length' <<<"$albums")"
+  elif (( $(jq 'length' <<<"$ALBUMS") > 0 )); then
+    die "album.read missing or key rejected (source.albums is set)"
+  else
+    # Only source.albums needs it, so a people-only setup is not an error.
+    printf 'albums  not readable  (album.read missing; only used by source.albums)\n'
+  fi
 
   local one
   one=$(api_post /api/search/metadata '{"size":1,"type":"IMAGE"}') || die "asset.read missing"
   printf 'assets  readable  (asset.read ok)\n'
+
+  local people_count
+  people_count=$(jq 'length' <<<"$PEOPLE")
+  if (( people_count > 0 )); then
+    resolve_people
+    printf 'people  %s selected  (asset.read ok)\n' "${#PERSON_IDS[@]}"
+    local pid found
+    for pid in "${PERSON_IDS[@]}"; do
+      # A UUID that matches nothing is silently empty server-side, so this is the
+      # only place a typo surfaces: filter on it alone and count the answer.
+      found=$(api_post /api/search/metadata \
+                "$(jq -cn --arg p "$pid" '{size:1, filter:{personIds:{any:[$p]}}}')" |
+              jq -r '.assets.items | length') || found=unknown
+      if [[ $found == 0 ]]; then
+        printf '        %s  no photos - check this UUID\n' "$pid"
+      elif [[ $found == unknown ]]; then
+        printf '        %s  could not test (search failed)\n' "$pid"
+      else
+        printf '        %s  photos found\n' "$pid"
+      fi
+    done
+  fi
 
   local id
   id=$(jq -r '.assets.items[0].id // empty' <<<"$one")
@@ -181,10 +260,22 @@ build_manifest() {
   fi
 
   local filter_json="{}"
+  local -a filter_parts=()
   if (( ${#album_ids[@]} > 0 )); then
     # `any` is the union: photos from any of the chosen albums. `all` would mean
     # "in every one of them", which is empty for two unrelated albums.
-    filter_json=$(printf '%s\n' "${album_ids[@]}" | jq -R . | jq -s -c '{albumIds:{any:.}}')
+    filter_parts+=("$(printf '%s\n' "${album_ids[@]}" | jq -R . | jq -s -c 'unique | {albumIds:{any:.}}')")
+  fi
+  # People work the same way: one person, or photos of any of them together.
+  resolve_people
+  if (( ${#PERSON_IDS[@]} > 0 )); then
+    filter_parts+=("$(printf '%s\n' "${PERSON_IDS[@]}" | jq -R . | jq -s -c 'unique | {personIds:{any:.}}')")
+  fi
+  # Separate keys in one filter are intersected by the server, so albums + people
+  # means "these albums, of these people". Verified against a real Immich: an
+  # album plus a person who is not in it returns nothing, not the album.
+  if (( ${#filter_parts[@]} > 0 )); then
+    filter_json=$(printf '%s\n' "${filter_parts[@]}" | jq -s -c 'add')
   fi
 
   # Two paging shapes, because Immich 3.2 moved to cursors: a `filter` object
@@ -230,7 +321,7 @@ build_manifest() {
       cursor=$next_cursor
     done
     if (( finished == 0 )); then
-      die "manifest hit the 400 page cap after $walk pages; refusing to cache a truncated list (narrow source.albums or the date window, or raise the cap in scripts/immich.sh)"
+      die "manifest hit the 400 page cap after $walk pages; refusing to cache a truncated list (narrow source.albums, source.people or the date window, or raise the cap in scripts/immich.sh)"
     fi
   else
     # Whole library: numbered pages, server-side IMAGE filter.
@@ -261,7 +352,7 @@ build_manifest() {
       page=$((page + 1))
     done
     if (( finished == 0 )); then
-      die "manifest hit the 400 page cap after $((page - 1)) pages; refusing to cache a truncated list (narrow source.albums or the date window, or raise the cap in scripts/immich.sh)"
+      die "manifest hit the 400 page cap after $((page - 1)) pages; refusing to cache a truncated list (narrow source.albums, source.people or the date window, or raise the cap in scripts/immich.sh)"
     fi
   fi
 
@@ -306,6 +397,13 @@ cmd_list() {
 
   local out tmp
   out=$(build_manifest) || die "manifest build failed"
+  # A person UUID that matches nothing (or belongs to someone whose photos are
+  # all videos) reads exactly like a small library from here: an empty list and
+  # a screensaver that never appears. Say it once per build.
+  if (( $(jq 'length' <<<"$out") == 0 )) &&
+     (( $(jq 'length' <<<"$ALBUMS") + $(jq 'length' <<<"$PEOPLE") > 0 )); then
+    note "the source selection matched no photos: check source.albums / source.people ('immich.sh check' verifies each person)"
+  fi
   tmp=$(mktemp "$MANIFEST.XXXXXX")
   printf '%s\n' "$out" > "$tmp"
   mv -f "$tmp" "$MANIFEST"

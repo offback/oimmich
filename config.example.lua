@@ -15,6 +15,11 @@ return {
     -- Empty = every photo in the library. Names or UUIDs both work, quoted:
     --   albums = {"Camera", "88ca12a5-cff5-4eec-9814-30d63cc9ac42"},
     albums = {},
+    -- Only photos of these people. A UUID is enough: copy it out of the person's
+    -- page in Immich (…/people/<uuid>), and it needs no extra permission. Names
+    -- work too, but a name is read from /api/people, so the key needs
+    -- person.read. Set albums as well and you get those albums, of those people.
+    people = {},
     -- "shuffle" | "newest" | "oldest"
     mode = "shuffle",
     -- Skip videos and live-photo motion assets (stills only).

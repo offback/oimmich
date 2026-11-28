@@ -40,6 +40,22 @@ LIBS = {
     ],
 }
 
+# Which people appear in which asset, and what the server calls them. Keyed by
+# asset id so the libraries above stay readable; an asset with no entry has no
+# recognised faces, exactly like a screenshot.
+ASSET_PEOPLE = {
+    "aaaaaaaa-0000-4000-8000-000000000001": ["dddddddd-0000-4000-8000-00000000000a"],
+    "aaaaaaaa-0000-4000-8000-000000000002": ["dddddddd-0000-4000-8000-00000000000b"],
+    "cccccccc-0000-4000-8000-000000000001": ["dddddddd-0000-4000-8000-00000000000a"],
+}
+PERSON_NAMES = {
+    "dddddddd-0000-4000-8000-00000000000a": "Haylie",
+    "dddddddd-0000-4000-8000-00000000000b": "Sam",
+}
+# Keys whose person.read is granted. The others get Immich's 403 body, which is
+# what a name lookup has to report instead of quietly matching nobody.
+KEYS_WITH_PERSON_READ = {"KEY-A"}
+
 
 def asset_payload(assets, count=None):
     items = [{
@@ -96,11 +112,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.slow and not finished:
             time.sleep(self.server.slow)
         assets = [] if finished else LIBS.get(self.headers.get("x-api-key", ""), [])
+        # filter.personIds.any, the one filter these tests configure. Other keys
+        # are ignored rather than emulated: album behaviour is tested against a
+        # real server, and a fake that guesses would prove nothing.
+        wanted = (((request.get("filter") or {}).get("personIds") or {}).get("any")) or []
+        if wanted:
+            assets = [a for a in assets
+                      if set(ASSET_PEOPLE.get(a[0], ())) & set(wanted)]
         self._json(asset_payload(assets))
 
     def do_GET(self):
         if self.path.startswith("/api/server/version"):
             self._json({"major": 3, "minor": 4, "patch": 0})
+            return
+        if self.path.startswith("/api/people"):
+            if self.headers.get("x-api-key", "") not in KEYS_WITH_PERSON_READ:
+                self._json({"message": "Missing required permission: person.read"}, 403)
+                return
+            people = [{"id": pid, "name": name} for pid, name in PERSON_NAMES.items()]
+            self._json({"people": people, "total": len(people), "hidden": 0})
             return
         if self.path.startswith("/api/albums"):
             self._json([])

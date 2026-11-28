@@ -67,3 +67,20 @@ self.assertGreaterEqual(case.index("drop-stale-photo"), 0, case.tail())
 `duration` must outlast the last action plus a couple of seconds; the plugin's
 config/key watch polls every 1.5 s, so allow for that margin. `case.tail()` in
 the assertion message is what turns a red test into a diagnosis.
+
+## The list itself: `test_people_filter.py`
+
+`source.people` is tested one level down, with no quickshell and no overlay:
+`test_people_filter.py` runs `scripts/immich.sh list` against the fake server and
+asserts on the manifest — the ids the plugin would show. Under a second per case,
+so it is safe to run any time:
+
+```bash
+python3 -m unittest tests.test_people_filter -v
+```
+
+The fake honours `filter.personIds.any` (its assets carry people) and serves
+`/api/people` only for keys with `person.read`, which is what makes "names need
+that permission, UUIDs do not" testable. Album filtering is *not* emulated: the
+intersection of `albumIds` and `personIds` was verified against a real Immich,
+and a fake that guessed at it would prove nothing.
