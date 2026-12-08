@@ -20,7 +20,8 @@ return {
     -- work too, but a name is read from /api/people, so the key needs
     -- person.read. Set albums as well and you get those albums, of those people.
     people = {},
-    -- "shuffle" | "newest" | "oldest"
+    -- How the list is ordered: "shuffle" | "newest" | "oldest". Only visible
+    -- with display.order = "sequential"; the default shuffle discards it.
     mode = "shuffle",
     -- Skip videos and live-photo motion assets (stills only).
     stills_only = true,
@@ -36,7 +37,9 @@ return {
     crossfade_ms = 1200,
     -- Very slow zoom/pan, the "living picture" effect.
     ken_burns = true,
-    order = "shuffle",   -- "shuffle" | "sequential"
+    -- "sequential" walks the list in the order source.mode chose; "shuffle"
+    -- randomises it, which is what makes source.mode look ignored.
+    order = "shuffle",
     prefetch = 3,
   },
 

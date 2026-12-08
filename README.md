@@ -180,14 +180,14 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `server.verify_tls` | `true` | `false` only for a self-signed cert |
 | `source.albums` | `{}` (whole library) | Album names or UUIDs |
 | `source.people` | `{}` (everyone) | Person names or UUIDs: only photos those faces appear in |
-| `source.mode` | `shuffle` | `shuffle`, `newest`, `oldest` |
+| `source.mode` | `shuffle` | How the list itself is ordered: `newest`, `oldest`, or `shuffle` (leave it as the server returns it). Only visible with `display.order = "sequential"` — the default shuffle throws this order away, see *Order* below |
 | `source.stills_only` | `true` | Skip videos and live-photo motion |
 | `source.from` / `.to` | `nil` | ISO date range, e.g. `"2024-01-01"` |
 | `display.idle_seconds` | `150` | Idle time before the slideshow starts; `0` disables |
 | `display.seconds_per_photo` | `30` | How long each photo stays |
 | `display.crossfade_ms` | `1200` | Crossfade duration |
 | `display.ken_burns` | `true` | Very slow zoom while a photo is up |
-| `display.order` | `shuffle` | `shuffle` or `sequential` |
+| `display.order` | `shuffle` | `sequential` keeps the order `source.mode` chose; `shuffle` randomises it |
 | `display.prefetch` | `3` | Photos downloaded ahead of the one on screen |
 | `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels; needs `asset.download`, Immich redirects fullsize to the original) |
 | `sizing.fill` | `blur` | What fills the uncovered space: `blur`, `black`, `solid` |
@@ -198,6 +198,23 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `cache.dir` | `~/.cache/oimmich` | Image + manifest cache |
 | `cache.max_gb` | `2` | Cache size cap, evicted oldest-first. Eviction runs at startup, then every six hours |
 | `cache.refresh_minutes` | `60` | How often the photo list is refreshed. A change to `source.*` still rebuilds immediately |
+
+### Order: newest first, or random
+
+Two keys, and they only work together:
+
+```lua
+source = { mode = "newest" },        -- order the list when it is built
+display = { order = "sequential" },  -- walk that list in order
+```
+
+`source.mode` sorts the list as it is read from Immich (`newest`, `oldest`, or
+`shuffle` for whatever order the server returns). `display.order` decides what
+the slideshow does with the list: `sequential` walks it in that order, `shuffle`
+randomises it. Both default to `shuffle`, so an ordinary setup is random.
+
+**Setting `source.mode` alone changes nothing you can see**, because the queue is
+shuffled after the list is sorted. Set both, as above, or leave both.
 
 ### Only the photos of certain people
 
