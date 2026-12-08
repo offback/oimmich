@@ -84,3 +84,23 @@ The fake honours `filter.personIds.any` (its assets carry people) and serves
 that permission, UUIDs do not" testable. Album filtering is *not* emulated: the
 intersection of `albumIds` and `personIds` was verified against a real Immich,
 and a fake that guessed at it would prove nothing.
+
+## The config tool and its catalogs
+
+Two more suites need neither quickshell nor an overlay, so they are safe to run
+any time (a few seconds):
+
+```bash
+python3 -m unittest tests.test_catalog tests.test_config_tool -v
+```
+
+`test_catalog.py` covers `immich.sh albums` and `people` — the lists
+`oimmich-config` builds its pickers from: ids, names, counts, unnamed face
+clusters, and the loud failure when the key lacks `album.read` or `person.read`.
+
+`test_config_tool.py` covers the tool's non-interactive commands, which is where
+the behaviour lives: set/get round trips, a refused value leaving the file alone,
+the backup before a hand-written config is replaced, the API key never read or
+changed, `timing` writing `idle.lock = idle + N*60` into `shell.json` without
+disturbing the rest of it, and a catalog failure being reported instead of
+written out as an empty list.

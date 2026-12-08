@@ -132,6 +132,10 @@ same download the slideshow performs, so a redirect that leaves `server.url`
 (originals in object storage, a CDN) is refused here exactly as it is later, and
 a key without `asset.download` is named as such instead of passing.
 
+`scripts/oimmich-config doctor` runs the same check and adds the pieces around
+it: the key file's mode and size, whether the stock screensaver is off, where the
+cache is, and whether the plugin is installed at all.
+
 Then wait for the idle timeout, or force it immediately:
 
 ```bash
@@ -252,6 +256,43 @@ return {
 }
 ```
 
+## Configure from a terminal
+
+`scripts/oimmich-config` edits the same `config.lua` from a menu, fills in albums
+and people from your own server, and writes the idle/lock pair in
+`~/.config/omarchy/shell.json` — the one timing that is not in the plugin's
+config. It is optional: hand-editing works exactly as before, and a config the
+tool wrote is still a plain readable file.
+
+```bash
+ln -sf ~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config \
+  ~/.local/bin/oimmich-config
+oimmich-config
+```
+
+| Command | What it does |
+| --- | --- |
+| `oimmich-config` | the menu: photos, timing, look, overlay, cache, idle + lock |
+| `oimmich-config doctor` | config, key file (mode and size), server and permissions, plugin, stock screensaver, cache — in one page |
+| `oimmich-config albums` / `people` | the list the pickers use; `--json` for scripts |
+| `oimmich-config set display.idle_seconds=60 source.mode=newest` | write settings without the menu |
+| `oimmich-config get source.albums` | print one effective value |
+| `oimmich-config timing --idle 60 --lock-after 10` | photos after 60s idle, screen locks at 660s |
+| `oimmich-config cache --clear` / `--prune` | |
+| `oimmich-config uninstall [--purge]` | remove the plugin, restore the stock screensaver |
+
+Two things it will not do. It never asks for, prints or changes the API key —
+that file is yours and `immich.sh`'s, and `doctor` only reports its mode and
+size. And it never talks to Immich itself: the album and person lists come from
+`immich.sh albums` / `people`, through the same key file the slideshow uses.
+
+Writing is careful by design. The new config is validated by the plugin's own
+loader before it is written, so the tool cannot produce a config the plugin would
+refuse; the previous file is kept as `config.lua.<timestamp>.bak`; and when the
+file was not written by the tool, the menu shows a diff before replacing it.
+`shell.json` is backed up and rewritten atomically with only the two idle keys
+touched, then read back to prove the change took.
+
 ## How it works
 
 ```
@@ -262,6 +303,7 @@ components/Crossfade.qml two Slides, cross-dissolved, old one freed after
 components/Overlay.qml   clock, date and the photo's own caption in a corner
 scripts/config-to-json.lua  config.lua -> merged, validated JSON (Lua, no deps)
 scripts/immich.sh        the only thing that talks to Immich (curl + jq)
+scripts/oimmich-config   optional terminal tool: menu, doctor, albums/people, idle+lock
 tests/                   behaviour tests against a fake Immich (see tests/README.md)
 config.example.lua       documented config
 preview.qml / shell.qml  development harness only, not loaded by the shell

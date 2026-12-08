@@ -1,0 +1,925 @@
+#!/usr/bin/env bash
+# oimmich-config — the settings tool for the oimmich screensaver.
+#
+# Edits ~/.config/omarchy/oimmich/config.lua (the file the plugin hot-reloads),
+# the idle/lock timings in ~/.config/omarchy/shell.json, and the image cache.
+#
+# It never asks for, prints, creates or changes the API key. That file belongs to
+# you and to scripts/immich.sh; this one only reports whether it exists, what
+# mode it has and how big it is.
+#
+#   oimmich-config                     interactive menu
+#   oimmich-config doctor              server, key, plugin and cache in one page
+#   oimmich-config albums [--json]     album catalog, read from your Immich
+#   oimmich-config people [--json]     person catalog, read from your Immich
+#   oimmich-config get <key>           print one effective setting
+#   oimmich-config set <k>=<v> [...]   write settings (backups first)
+#   oimmich-config timing --idle 150 [--lock-after 10]
+#   oimmich-config cache [--clear|--prune]
+#   oimmich-config uninstall [--purge]
+#
+# Environment:
+#   OIMMICH_CONFIG      config.lua to edit   (~/.config/omarchy/oimmich/config.lua)
+#   OIMMICH_SHELL_JSON  shell.json to edit   (~/.config/omarchy/shell.json)
+#
+# Dependencies are the plugin's own: lua, jq, curl, plus the coreutils.
+
+set -uo pipefail
+
+SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
+PLUGIN_DIR=$(cd -- "$(dirname -- "$SELF")/.." && pwd)
+SCRIPTS=$PLUGIN_DIR/scripts
+LOADER=$SCRIPTS/config-to-json.lua
+IMMICH=$SCRIPTS/immich.sh
+
+CONFIG=${OIMMICH_CONFIG:-$HOME/.config/omarchy/oimmich/config.lua}
+CONFIG_DIR=$(dirname -- "$CONFIG")
+KEYFILE_DEFAULT=$CONFIG_DIR/api-key
+SHELL_JSON=${OIMMICH_SHELL_JSON:-$HOME/.config/omarchy/shell.json}
+PLUGIN_ID=io.github.offback.oimmich
+PLUGIN_INSTALLED=$HOME/.config/omarchy/plugins/$PLUGIN_ID
+
+# The line that marks a config as ours. A file without it was hand-written, and
+# the menu says so before replacing it.
+MARKER='-- managed-by: oimmich-config'
+
+ASSUME_YES=0
+TMP_FILES=()
+
+say()  { printf '%s\n' "$*"; }
+note() { printf '%s\n' "$*" >&2; }
+die()  { printf 'oimmich-config: %s\n' "$*" >&2; exit 1; }
+
+cleanup() { (( ${#TMP_FILES[@]} > 0 )) && rm -f -- "${TMP_FILES[@]}"; }
+trap cleanup EXIT
+
+tmpfile() {  # [suffix] — a .lua suffix matters: scripts/immich.sh decides how to
+             # read a config by its extension, and a bare temp file looks like JSON.
+  local t
+  t=$(mktemp "${TMPDIR:-/tmp}/oimmich.XXXXXX${1:-}") || die "cannot create a temporary file"
+  TMP_FILES+=("$t")
+  printf '%s' "$t"
+}
+
+interactive() { [[ -t 0 && -t 1 ]]; }
+
+ask() {  # prompt, default answer as $2 (y/n)
+  local prompt=$1 default=${2:-n} answer
+  if (( ASSUME_YES )); then [[ $default == y ]]; return; fi
+  if ! interactive; then [[ $default == y ]]; return; fi
+  printf '%s [%s] ' "$prompt" "$([[ $default == y ]] && echo Y/n || echo y/N)"
+  read -r answer || answer=""
+  answer=${answer:-$default}
+  [[ ${answer,,} == y* ]]
+}
+
+# ------------------------------------------------------------------ config read
+
+MERGED=""
+FRESH=0
+
+# Load the user's config through the same loader the plugin uses, so the tool and
+# the slideshow can never disagree about what is set. A missing file is not an
+# error: that is a fresh install, and the defaults are the starting point.
+load_config() {
+  local path=$CONFIG out errors
+  [[ -e $CONFIG ]] || { path=""; FRESH=1; }
+
+  if ! out=$(lua "$LOADER" "$path" 2>/dev/null) || ! jq -e . >/dev/null 2>&1 <<<"$out"; then
+    note "cannot read $CONFIG (is lua on PATH?)"
+    return 1
+  fi
+  MERGED=$out
+
+  errors=$(jq -r '(.meta.errors // []) | join("; ")' <<<"$MERGED")
+  if [[ -n $errors ]]; then
+    note "config errors: $errors"
+    note "fix $CONFIG first — the tool will not rewrite a config it cannot read"
+    return 1
+  fi
+  assign_vars
+  return 0
+}
+
+jget() { jq -r "$1" <<<"$MERGED"; }
+
+assign_vars() {
+  URL=$(jget '.config.server.url')
+  KEYFILE=$(jget '.config.server.api_key_file')
+  VERIFY=$(jget '.config.server.verify_tls')
+  MODE=$(jget '.config.source.mode')
+  STILLS=$(jget '.config.source.stills_only')
+  FROM=$(jget '.config.source.from // empty')
+  TO=$(jget '.config.source.to // empty')
+  mapfile -t ALBUMS < <(jq -r '.config.source.albums[]?' <<<"$MERGED")
+  mapfile -t PEOPLE < <(jq -r '.config.source.people[]?' <<<"$MERGED")
+  IDLE=$(jget '.config.display.idle_seconds')
+  SPP=$(jget '.config.display.seconds_per_photo')
+  FADE=$(jget '.config.display.crossfade_ms')
+  KEN=$(jget '.config.display.ken_burns')
+  ORDER=$(jget '.config.display.order')
+  PREFETCH=$(jget '.config.display.prefetch')
+  QUALITY=$(jget '.config.sizing.quality')
+  FILL=$(jget '.config.sizing.fill')
+  BLUR=$(jget '.config.sizing.blur_strength')
+  DARKEN=$(jget '.config.sizing.darken')
+  CLOCK=$(jget '.config.overlay.clock')
+  DATE=$(jget '.config.overlay.date')
+  CAPTION=$(jget '.config.overlay.caption')
+  OLDPOS=$(jget '.config.overlay.position')
+  CACHEDIR=$(jget '.config.cache.dir')
+  MAXGB=$(jget '.config.cache.max_gb')
+  REFRESH=$(jget '.config.cache.refresh_minutes')
+}
+
+# ----------------------------------------------------------------- config write
+
+lua_str() {  # a Lua string literal from an arbitrary value
+  local s=${1//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+lua_list() {  # "a" "b" -> { "a", "b" }
+  local out="{" sep="" item
+  for item in "$@"; do
+    out+="$sep$(lua_str "$item")"
+    sep=", "
+  done
+  out+="}"
+  printf '%s' "$out"
+}
+
+render_config() {
+  local albums_lua people_lua from_lua to_lua
+  albums_lua=$(lua_list "${ALBUMS[@]}")
+  people_lua=$(lua_list "${PEOPLE[@]}")
+  if [[ -n $FROM ]]; then from_lua=$(lua_str "$FROM"); else from_lua="nil"; fi
+  if [[ -n $TO ]]; then to_lua=$(lua_str "$TO"); else to_lua="nil"; fi
+
+  cat <<EOF
+-- oimmich: user configuration
+--
+-- Written by scripts/oimmich-config (and safe to edit by hand: run the tool
+-- again and it reads this file back, showing a diff before it replaces
+-- anything it did not write). Saved changes reload the screensaver
+-- automatically -- no restart.
+--
+-- The API key is NOT in this file. It lives in its own 0600 file at
+-- server.api_key_file, and neither this tool nor the plugin ever prints it.
+${MARKER}
+
+return {
+  server = {
+    url = $(lua_str "$URL"),
+    api_key_file = $(lua_str "$KEYFILE"),
+    -- false only for a self-signed certificate.
+    verify_tls = $VERIFY,
+  },
+
+  source = {
+    -- Empty = every photo. Names or UUIDs; UUIDs are safer, because album names
+    -- can collide and be renamed. Run \`oimmich-config albums\` for the list.
+    albums = $albums_lua,
+    -- Only photos of these people. UUIDs need no extra permission; names are
+    -- read from /api/people and need person.read. \`oimmich-config people\`.
+    people = $people_lua,
+    -- "shuffle" | "newest" | "oldest" -- only visible with
+    -- display.order = "sequential".
+    mode = $(lua_str "$MODE"),
+    -- Skip videos and live-photo motion assets.
+    stills_only = $STILLS,
+    -- Optional ISO date range, e.g. from = "2024-01-01".
+    from = $from_lua,
+    to = $to_lua,
+  },
+
+  display = {
+    -- Seconds of inactivity before the slideshow starts (0 = never).
+    idle_seconds = $IDLE,
+    seconds_per_photo = $SPP,
+    crossfade_ms = $FADE,
+    ken_burns = $KEN,
+    -- "sequential" keeps the order source.mode chose; "shuffle" randomises it.
+    order = $(lua_str "$ORDER"),
+    prefetch = $PREFETCH,
+  },
+
+  sizing = {
+    -- "preview" (~1440px) | "fullsize" (4K panels)
+    quality = $(lua_str "$QUALITY"),
+    -- "blur" | "black" | "solid"
+    fill = $(lua_str "$FILL"),
+    blur_strength = $BLUR,
+    darken = $DARKEN,
+  },
+
+  overlay = {
+    clock = $CLOCK,
+    date = $DATE,
+    caption = $CAPTION,
+    -- bottom-left | bottom-right | top-left | top-right
+    position = $(lua_str "$OLDPOS"),
+  },
+
+  cache = {
+    dir = $(lua_str "$CACHEDIR"),
+    max_gb = $MAXGB,
+    refresh_minutes = $REFRESH,
+  },
+}
+EOF
+}
+
+# A config the plugin will actually accept, or nothing. Rendering into a temp and
+# loading it back is what makes that a guarantee rather than a hope.
+stage_config() {
+  STAGE=$(tmpfile .lua)
+  render_config > "$STAGE"
+  local out errors
+  out=$(lua "$LOADER" "$STAGE" 2>/dev/null) || die "cannot validate the new config (lua failed)"
+  jq -e . >/dev/null 2>&1 <<<"$out" || die "the config loader returned something unreadable"
+  errors=$(jq -r '(.meta.errors // []) | join("; ")' <<<"$out")
+  [[ -z $errors ]] || die "refusing to write a config that does not validate: $errors"
+  return 0
+}
+
+backup_file() {
+  local f=$1 bak
+  [[ -e $f ]] || return 0
+  bak="$f.$(date +%Y%m%d-%H%M%S).bak"
+  cp -p -- "$f" "$bak" || die "cannot back up $f"
+  say "  backup: $bak"
+}
+
+handwritten() {
+  [[ -e $CONFIG ]] && ! grep -qF -- "$MARKER" "$CONFIG"
+}
+
+install_config() {
+  local diffout
+  [[ ${STAGE:-} != "" ]] || { stage_config; }
+  if [[ -e $CONFIG ]] && ! cmp -s "$STAGE" "$CONFIG"; then
+    if handwritten; then
+      say "  note: $CONFIG was not written by this tool; showing the change first"
+    fi
+    if interactive && (( ! ASSUME_YES )); then
+      diffout=$(diff -u --label "$CONFIG (now)" --label "config.lua (new)" "$CONFIG" "$STAGE" || true)
+      printf '%s\n' "$diffout" | sed -n '1,60p'
+      ask "write this config?" n || { say "  not written"; return 1; }
+    fi
+  fi
+  mkdir -p -- "$(dirname -- "$CONFIG")"
+  backup_file "$CONFIG"
+  mv -f -- "$STAGE" "$CONFIG"
+  STAGE=""
+  say "  wrote $CONFIG"
+  return 0
+}
+
+# ---------------------------------------------------------------------- catalog
+
+# A rendered config in a temp file, for the commands that hand a config to
+# scripts/immich.sh (check, prune, the pickers) before anything is saved.
+staged_path() {
+  local t
+  t=$(tmpfile .lua)
+  render_config > "$t"
+  printf '%s' "$t"
+}
+
+# One place talks to Immich (scripts/immich.sh) and one place holds the key (the
+# user's own file). The tool renders the staged config to a temp so a picker can
+# use settings that are edited but not yet saved.
+catalog_json() {  # $1 = albums|people
+  local staged
+  staged=$(staged_path)
+  "$IMMICH" "$1" "$staged"
+}
+
+catalog_tsv() {  # id<TAB>label<TAB>detail
+  case $1 in
+    albums) jq -r '.[] | [.id, (.name // ""), (if .count then "\(.count) photos" else "" end)] | @tsv' ;;
+    people) jq -r '.[] | [.id, (if .name == null then "(unnamed)" else .name end),
+                           (if .hidden then "hidden" else "" end)] | @tsv' ;;
+  esac
+}
+
+pick_multi() {  # $1 = albums|people, $2 = array name to fill; returns 1 if unchanged
+  local kind=$1
+  local -n out=$2
+  local json tsv selection
+
+  if ! json=$(catalog_json "$kind"); then
+    note "cannot list $kind — see 'oimmich-config doctor'"
+    return 1
+  fi
+  if [[ $(jq 'length' <<<"$json") == 0 ]]; then
+    say "  no $kind on this server"
+    return 1
+  fi
+
+  tsv=$(catalog_tsv "$kind" <<<"$json")
+
+  if command -v fzf >/dev/null 2>&1; then
+    say "  search: type to filter, Tab to select several, Enter to accept, Esc to cancel"
+    selection=$(printf '%s\n' "$tsv" | fzf -m --delimiter=$'\t' --with-nth=2,3 \
+                  --prompt="$kind> " --height=60% --border 2>/dev/null) || return 1
+    out=()
+    while IFS=$'\t' read -r id _; do [[ -n $id ]] && out+=("$id"); done <<<"$selection"
+    return 0
+  fi
+
+  # No fzf: a numbered list. Still searchable by eye; spaces or commas separate
+  # several picks.
+  local i=0 line id name detail
+  say ""
+  while IFS=$'\t' read -r id name detail; do
+    i=$((i + 1))
+    printf '  %3d) %s%s\n' "$i" "$name" "${detail:+  ($detail)}"
+  done <<<"$tsv"
+  say ""
+  say "  numbers separated by spaces, 'all', 'none', or empty to cancel"
+  printf '  %s> ' "$kind"
+  read -r selection || return 1
+  [[ -z $selection ]] && return 1
+  case ${selection,,} in
+    none) out=(); return 0 ;;
+    all)  out=(); while IFS=$'\t' read -r id _; do out+=("$id"); done <<<"$tsv"; return 0 ;;
+  esac
+  selection=${selection//,/ }
+  local -a picked=()
+  local n
+  for n in $selection; do
+    [[ $n =~ ^[0-9]+$ ]] || { note "not a number: $n"; return 1; }
+    (( n >= 1 && n <= i )) || { note "out of range: $n"; return 1; }
+    picked+=("$(sed -n "${n}p" <<<"$tsv" | cut -f1)")
+  done
+  out=("${picked[@]}")
+  return 0
+}
+
+# ------------------------------------------------------------------- validation
+
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
+
+as_bool() {
+  case ${1,,} in
+    true|yes|on|1)  printf 'true' ;;
+    false|no|off|0) printf 'false' ;;
+    *) return 1 ;;
+  esac
+}
+
+as_number() {  # $1 value, $2 min, $3 max, $4 integer?
+  local v=$1 min=$2 max=$3
+  [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  if [[ ${4:-} == int && $v == *.* ]]; then return 1; fi
+  awk -v v="$v" -v lo="$min" -v hi="$max" 'BEGIN { exit !(v >= lo && v <= hi) }' || return 1
+  printf '%s' "$v"
+}
+
+as_enum() {  # $1 value, rest = allowed
+  local v=$1 x
+  shift
+  for x in "$@"; do [[ $v == "$x" ]] && { printf '%s' "$v"; return 0; }; done
+  return 1
+}
+
+as_list() {  # comma-separated -> one item per line on stdout
+  local value=$1 item
+  local -a items=()
+  IFS=',' read -ra parts <<<"$value"
+  for item in "${parts[@]}"; do
+    item=$(trim "$item")
+    [[ -n $item ]] && items+=("$item")
+  done
+  ((${#items[@]} > 0)) || return 1
+  printf '%s\n' "${items[@]}"
+}
+
+as_date() {  # "" = unset; otherwise YYYY[-MM[-DD]]
+  local v=$1
+  [[ -z $v || $v == nil ]] && { printf ''; return 0; }
+  [[ $v =~ ^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$ ]] || return 1
+  printf '%s' "$v"
+}
+
+# One setting by its dotted name. Sets the variable the renderer reads.
+apply_setting() {
+  local key=$1 value=$2
+  case $key in
+    server.url)
+      [[ $value =~ ^https?:// ]] || { note "server.url must start with http:// or https://"; return 1; }
+      URL=${value%/} ;;
+    server.api_key_file)
+      [[ -n $value ]] || { note "server.api_key_file cannot be empty"; return 1; }
+      KEYFILE=$(trim "$value") ;;
+    server.verify_tls)      VERIFY=$(as_bool "$value") || { note "verify_tls takes true/false"; return 1; } ;;
+    source.albums)          mapfile -t ALBUMS < <(as_list "$value") || { ALBUMS=(); } ;;
+    source.people)          mapfile -t PEOPLE < <(as_list "$value") || { PEOPLE=(); } ;;
+    source.mode)            MODE=$(as_enum "$value" shuffle newest oldest) || { note "source.mode: shuffle|newest|oldest"; return 1; } ;;
+    source.stills_only)     STILLS=$(as_bool "$value") || { note "source.stills_only takes true/false"; return 1; } ;;
+    source.from)            FROM=$(as_date "$value") || { note "source.from: YYYY-MM-DD or empty"; return 1; } ;;
+    source.to)              TO=$(as_date "$value") || { note "source.to: YYYY-MM-DD or empty"; return 1; } ;;
+    display.idle_seconds)   IDLE=$(as_number "$value" 0 86400 int) || { note "0-86400"; return 1; } ;;
+    display.seconds_per_photo) SPP=$(as_number "$value" 3 3600 int) || { note "3-3600"; return 1; } ;;
+    display.crossfade_ms)   FADE=$(as_number "$value" 0 10000 int) || { note "0-10000"; return 1; } ;;
+    display.ken_burns)      KEN=$(as_bool "$value") || { note "true/false"; return 1; } ;;
+    display.order)          ORDER=$(as_enum "$value" shuffle sequential) || { note "shuffle|sequential"; return 1; } ;;
+    display.prefetch)       PREFETCH=$(as_number "$value" 0 20 int) || { note "0-20"; return 1; } ;;
+    sizing.quality)         QUALITY=$(as_enum "$value" preview fullsize) || { note "preview|fullsize"; return 1; } ;;
+    sizing.fill)            FILL=$(as_enum "$value" blur black solid) || { note "blur|black|solid"; return 1; } ;;
+    sizing.blur_strength)   BLUR=$(as_number "$value" 0 1.5) || { note "0-1.5"; return 1; } ;;
+    sizing.darken)          DARKEN=$(as_number "$value" 0 0.9) || { note "0-0.9"; return 1; } ;;
+    overlay.clock)          CLOCK=$(as_bool "$value") || { note "true/false"; return 1; } ;;
+    overlay.date)           DATE=$(as_bool "$value") || { note "true/false"; return 1; } ;;
+    overlay.caption)        CAPTION=$(as_bool "$value") || { note "true/false"; return 1; } ;;
+    overlay.position)       OLDPOS=$(as_enum "$value" bottom-left bottom-right top-left top-right) || { note "bottom-left|bottom-right|top-left|top-right"; return 1; } ;;
+    cache.dir)              CACHEDIR=$(trim "$value") ;;
+    cache.max_gb)           MAXGB=$(as_number "$value" 0.1 500) || { note "0.1-500"; return 1; } ;;
+    cache.refresh_minutes)  REFRESH=$(as_number "$value" 1 10080 int) || { note "1-10080"; return 1; } ;;
+    *)  note "unknown setting: $key"; return 1 ;;
+  esac
+  DIRTY=1
+  return 0
+}
+
+# ---------------------------------------------------------------------- commands
+
+cmd_get() {
+  [[ $# -ge 1 ]] || die "usage: oimmich-config get <key>"
+  load_config || exit 1
+  jq -r --arg p "$1" '
+    .config | getpath($p | split("."))
+    | if . == null then "null" elif type == "array" or type == "object" then tojson else . end
+  ' <<<"$MERGED"
+}
+
+cmd_set() {
+  [[ $# -ge 1 ]] || die "usage: oimmich-config set <key>=<value> [...]"
+  load_config || exit 1
+  local pair key value
+  for pair in "$@"; do
+    case $pair in
+      -*=*) die "usage: oimmich-config set <key>=<value> [...]" ;;
+    esac
+    [[ $pair == *=* ]] || die "expected key=value, got: $pair"
+    key=${pair%%=*}
+    value=${pair#*=}
+    apply_setting "$key" "$value" || exit 1
+  done
+  stage_config || exit 1
+  install_config || exit 1
+}
+
+cmd_catalog() {  # $1 = albums|people, $2 = --json?
+  load_config || exit 1
+  local json rc
+  json=$(catalog_json "$1"); rc=$?
+  (( rc == 0 )) || exit 1
+  if [[ ${2:-} == --json ]]; then
+    printf '%s\n' "$json"
+    return 0
+  fi
+  local id name detail
+  while IFS=$'\t' read -r id name detail; do
+    printf '%s\t%s%s\n' "$id" "$name" "${detail:+  ($detail)}"
+  done < <(catalog_tsv "$1" <<<"$json")
+}
+
+cmd_cache() {
+  load_config || exit 1
+  case ${1:-} in
+    --clear)
+      guard_cache_dir || exit 1
+      rm -rf -- "$CACHEDIR" && mkdir -p -- "$CACHEDIR" || die "cannot clear $CACHEDIR"
+      say "cache cleared: $CACHEDIR" ;;
+    --prune)
+      local staged; staged=$(staged_path)
+      "$IMMICH" prune "$staged" 2>&1 | sed 's/^/  /' ;;
+    *)
+      say "cache:    $CACHEDIR"
+      say "size:     $(cache_size)"
+      say "cap:      ${MAXGB} GB"
+      say "refresh:  every ${REFRESH} min" ;;
+  esac
+}
+
+guard_cache_dir() {
+  [[ -n ${CACHEDIR:-} && $CACHEDIR == /* && $CACHEDIR != "/" && $CACHEDIR != "$HOME" ]] ||
+    { note "refusing to delete '$CACHEDIR'"; return 1; }
+}
+
+cache_size() {
+  local bytes
+  bytes=$(du -sb -- "$CACHEDIR" 2>/dev/null | cut -f1)
+  [[ -n $bytes ]] || { printf 'empty (nothing cached yet)'; return; }
+  printf '%s MB (%s images)' "$((bytes / 1048576))" "$(find "$CACHEDIR/img" -maxdepth 1 -type f 2>/dev/null | wc -l)"
+}
+
+cmd_timing() {
+  local idle="" after="10"
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --idle) idle=${2:-}; shift 2 ;;
+      --lock-after) after=${2:-}; shift 2 ;;
+      *) die "usage: oimmich-config timing --idle <seconds> [--lock-after <minutes>]" ;;
+    esac
+  done
+  [[ -n $idle ]] || die "usage: oimmich-config timing --idle <seconds> [--lock-after <minutes>]"
+  load_config || exit 1
+  apply_setting display.idle_seconds "$idle" || exit 1
+  [[ $after =~ ^[0-9]+$ ]] || die "--lock-after takes whole minutes"
+  local lock=$(( idle + after * 60 ))
+
+  stage_config || exit 1
+  install_config || exit 1
+  write_shell_timing "$lock" || exit 1
+  say "  photos start after ${idle}s of idle; the screen locks at ${lock}s (${after} min later)"
+}
+
+# shell.json belongs to Omarchy, not to us: back it up, change only the two idle
+# keys, write atomically, then read it back and prove it took.
+write_shell_timing() {
+  local lock=$1 tmp
+  tmp=$(tmpfile)
+  if [[ -e $SHELL_JSON ]]; then
+    jq --argjson lock "$lock" '.idle.screensaver = 0 | .idle.lock = $lock' "$SHELL_JSON" > "$tmp" ||
+      die "cannot parse $SHELL_JSON"
+  else
+    say "  $SHELL_JSON does not exist; creating it with just the idle keys"
+    jq -n --argjson lock "$lock" '{idle: {screensaver: 0, lock: $lock}}' > "$tmp" ||
+      die "cannot write $SHELL_JSON"
+  fi
+  backup_file "$SHELL_JSON"
+  mkdir -p -- "$(dirname -- "$SHELL_JSON")"
+  mv -f -- "$tmp" "$SHELL_JSON"
+  jq -e --argjson lock "$lock" '.idle.lock == $lock and .idle.screensaver == 0' "$SHELL_JSON" >/dev/null ||
+    die "$SHELL_JSON did not take the change"
+  say "  wrote $SHELL_JSON (idle.screensaver = 0, idle.lock = $lock)"
+  say "  if the shell does not pick it up: omarchy restart shell"
+}
+
+cmd_doctor() {
+  local ok=0
+
+  say ""
+  say "oimmich-config doctor"
+  say ""
+
+  # Config
+  if load_config; then
+    if (( FRESH )); then
+      say "config   MISSING   $CONFIG"
+      say "         run 'oimmich-config' to create it"
+    else
+      say "config   ok        $CONFIG"
+    fi
+  else
+    say "config   ERROR     see above"
+    ok=1
+  fi
+
+  # Key: existence, mode, size. Never its contents.
+  local keyfile=${KEYFILE:-$KEYFILE_DEFAULT}
+  if [[ -r $keyfile ]]; then
+    local mode bytes perm
+    mode=$(stat -c %a -- "$keyfile" 2>/dev/null)
+    bytes=$(stat -c %s -- "$keyfile" 2>/dev/null)
+    say "key      ok        $keyfile  mode $mode, ${bytes} bytes"
+    [[ $mode == 600 ]] || { say "         WARN mode is $mode, not 600 — Immich keys are bearer tokens"; ok=1; }
+    (( bytes > 0 )) || { say "         ERROR the file is empty"; ok=1; }
+  else
+    say "key      MISSING   $keyfile"
+    say "         create it: see README step 2 (chmod 600)"
+    ok=1
+  fi
+
+  # Server and permissions
+  local staged out
+  staged=$(staged_path)
+  if out=$("$IMMICH" check "$staged" 2>&1); then
+    printf '%s\n' "$out" | sed -e 's/^server  //' -e 's/^/server   /'
+  else
+    printf '%s\n' "$out" | sed -e 's/^server  //' -e 's/^/server   /'
+    ok=1
+  fi
+
+  # Plugin and stock screensaver
+  if [[ -d $PLUGIN_INSTALLED ]]; then
+    say "plugin   installed $PLUGIN_INSTALLED"
+  else
+    say "plugin   NOT installed — omarchy plugin add https://github.com/offback/oimmich.git --enable"
+    ok=1
+  fi
+  local screensaver
+  screensaver=$(jq -r '.idle.screensaver // "unset"' "$SHELL_JSON" 2>/dev/null)
+  case $screensaver in
+    0) say "screensaver  stock one disabled (idle.screensaver = 0)" ;;
+    unset|"") say "screensaver  $SHELL_JSON has no idle.screensaver; the stock screensaver may still run" ;;
+    *) say "screensaver  stock one ENABLED (idle.screensaver = $screensaver); it will fight this plugin"; ok=1 ;;
+  esac
+  local lock
+  lock=$(jq -r '.idle.lock // "unset"' "$SHELL_JSON" 2>/dev/null)
+  say "             idle.lock = $lock${lock:+ (seconds since idle, not a delay)}"
+
+  say "cache    $(cache_size) of ${MAXGB:-2} GB at ${CACHEDIR:-~/.cache/oimmich}"
+  say ""
+  (( ok == 0 )) && say "all checks passed" || say "something above needs attention"
+  return $ok
+}
+
+cmd_uninstall() {
+  local purge=0
+  [[ ${1:-} == --purge ]] && purge=1
+
+  say "This removes the plugin and restores the stock screensaver."
+  if (( purge )); then
+    say "It will also delete the cache and $CONFIG_DIR (including the API key)."
+  else
+    say "Cache and configuration are kept."
+  fi
+  ask "continue?" n || { say "nothing done"; return 0; }
+
+  if command -v omarchy >/dev/null 2>&1; then
+    omarchy plugin remove "$PLUGIN_ID" || note "omarchy plugin remove failed; remove it by hand if needed"
+  else
+    note "no omarchy command here; remove $PLUGIN_INSTALLED by hand"
+  fi
+
+  load_config >/dev/null 2>&1 || true
+  write_shell_timing_reset
+
+  if (( purge )); then
+    load_config >/dev/null 2>&1 || true
+    guard_cache_dir && rm -rf -- "$CACHEDIR" && say "  removed $CACHEDIR"
+    rm -rf -- "$CONFIG_DIR" && say "  removed $CONFIG_DIR"
+  fi
+  say "done"
+}
+
+write_shell_timing_reset() {
+  local tmp
+  [[ -e $SHELL_JSON ]] || return 0
+  tmp=$(tmpfile)
+  jq '.idle.screensaver = 150' "$SHELL_JSON" > "$tmp" || return 1
+  backup_file "$SHELL_JSON"
+  mv -f -- "$tmp" "$SHELL_JSON"
+  say "  restored idle.screensaver = 150 in $SHELL_JSON"
+}
+
+# ---------------------------------------------------------------------- the menu
+
+DIRTY=0
+STAGE=""
+
+summary() {
+  local albums=${#ALBUMS[@]} people=${#PEOPLE[@]}
+  printf 'photos:  %s albums, %s people %s\n' \
+    "$albums" "$people" \
+    "$([[ ${#ALBUMS[@]} == 0 && ${#PEOPLE[@]} == 0 ]] && echo '(whole library)')"
+}
+
+menu_photos() {
+  while :; do
+    say ""
+    summary
+    say "  albums:  ${ALBUMS[*]:-(none)}"
+    say "  people:  ${PEOPLE[*]:-(none)}"
+    say "  mode:    $MODE (visible only with display.order = sequential)"
+    say "  stills:  $STILLS    dates: ${FROM:-any} .. ${TO:-any}"
+    say ""
+    say "  1) choose albums        2) choose people"
+    say "  3) albums: clear        4) people: clear"
+    say "  5) mode                 6) stills only"
+    say "  7) from date            8) to date"
+    say "  b) back"
+    printf '  > '
+    local choice; read -r choice || return
+    case $choice in
+      1) if pick_multi albums ALBUMS; then DIRTY=1; say "  albums set (${#ALBUMS[@]})"; fi ;;
+      2) if pick_multi people PEOPLE; then DIRTY=1; say "  people set (${#PEOPLE[@]})"; fi ;;
+      3) ALBUMS=(); DIRTY=1 ;;
+      4) PEOPLE=(); DIRTY=1 ;;
+      5) edit_setting source.mode "shuffle|newest|oldest" ;;
+      6) edit_setting source.stills_only "true|false" ;;
+      7) edit_setting source.from "YYYY-MM-DD or empty" ;;
+      8) edit_setting source.to "YYYY-MM-DD or empty" ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
+edit_setting() {  # $1 key, $2 hint
+  local key=$1 hint=$2 current value staged
+  current=$(jq -r --arg p "$key" '.config | getpath($p|split(".")) // "unset"' <<<"$MERGED")
+  printf '  %s (now %s) [%s]: ' "$key" "$current" "$hint"
+  read -r value || return
+  [[ -z $value ]] && return
+  if apply_setting "$key" "$value"; then
+    # Re-merge from what would be written, so the next prompt shows the new
+    # value rather than the one this session started with.
+    staged=$(staged_path)
+    MERGED=$(lua "$LOADER" "$staged")
+    say "  set"
+  fi
+}
+
+menu_timing() {
+  while :; do
+    say ""
+    say "  idle before photos:  ${IDLE}s"
+    say "  seconds per photo:   ${SPP}s"
+    say "  crossfade:           ${FADE}ms"
+    say "  ken burns:           $KEN"
+    say "  order:               $ORDER"
+    say "  prefetch:            $PREFETCH"
+    say ""
+    say "  1) idle before photos   2) seconds per photo"
+    say "  3) crossfade            4) ken burns"
+    say "  5) order                6) prefetch"
+    say "  b) back"
+    printf '  > '
+    local choice; read -r choice || return
+    case $choice in
+      1) edit_setting display.idle_seconds "seconds" ;;
+      2) edit_setting display.seconds_per_photo "seconds" ;;
+      3) edit_setting display.crossfade_ms "milliseconds" ;;
+      4) edit_setting display.ken_burns "true|false" ;;
+      5) edit_setting display.order "shuffle|sequential" ;;
+      6) edit_setting display.prefetch "photos" ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
+menu_look() {
+  while :; do
+    say ""
+    say "  quality:  $QUALITY    fill: $FILL"
+    say "  blur:     $BLUR       darken: $DARKEN"
+    say ""
+    say "  1) quality  2) fill  3) blur strength  4) darken    b) back"
+    printf '  > '
+    local choice; read -r choice || return
+    case $choice in
+      1) edit_setting sizing.quality "preview|fullsize" ;;
+      2) edit_setting sizing.fill "blur|black|solid" ;;
+      3) edit_setting sizing.blur_strength "0-1.5" ;;
+      4) edit_setting sizing.darken "0-0.9" ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
+menu_overlay() {
+  while :; do
+    say ""
+    say "  clock: $CLOCK   date: $DATE   caption: $CAPTION   position: $OLDPOS"
+    say ""
+    say "  1) clock  2) date  3) caption  4) position   b) back"
+    printf '  > '
+    local choice; read -r choice || return
+    case $choice in
+      1) edit_setting overlay.clock "true|false" ;;
+      2) edit_setting overlay.date "true|false" ;;
+      3) edit_setting overlay.caption "true|false" ;;
+      4) edit_setting overlay.position "bottom-left|bottom-right|top-left|top-right" ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
+menu_cache() {
+  while :; do
+    say ""
+    say "  $CACHEDIR"
+    say "  $(cache_size) of ${MAXGB} GB, refreshed every ${REFRESH} min"
+    say ""
+    say "  1) size cap  2) refresh interval  3) clear now  4) prune now   b) back"
+    printf '  > '
+    local choice; read -r choice || return
+    case $choice in
+      1) edit_setting cache.max_gb "GB" ;;
+      2) edit_setting cache.refresh_minutes "minutes" ;;
+      3) ask "delete every cached image?" n && {
+           guard_cache_dir && rm -rf -- "$CACHEDIR" && say "  cleared"
+         } ;;
+      4) staged=$(tmpfile); render_config > "$staged"
+         "$IMMICH" prune "$staged" 2>&1 | sed 's/^/  /' ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
+menu_timing_lock() {
+  say ""
+  say "  The slideshow starts after display.idle_seconds of inactivity (now ${IDLE}s)."
+  say "  idle.lock counts from the same moment, so locking N minutes after the"
+  say "  photos start means idle.lock = idle_seconds + N*60."
+  local idle after lock
+  printf '  photos start after [%s] s: ' "$IDLE"
+  read -r idle || return
+  idle=${idle:-$IDLE}
+  apply_setting display.idle_seconds "$idle" || return
+  printf '  lock the screen how many minutes later? [10]: '
+  read -r after || return
+  after=${after:-10}
+  [[ $after =~ ^[0-9]+$ ]] || { note "whole minutes"; return; }
+  lock=$(( idle + after * 60 ))
+  stage_config || return
+  install_config || return
+  MERGED=$(lua "$LOADER" "$CONFIG"); assign_vars
+  DIRTY=0
+  write_shell_timing "$lock" || return
+}
+
+main_menu() {
+  local choice
+  while :; do
+    say ""
+    say "oimmich-config — $URL"
+    say "  $([[ $FRESH == 1 ]] && echo 'no config yet — this will create one' || echo "$CONFIG")"
+    summary
+    say ""
+    say "  1) photos (albums, people, dates)"
+    say "  2) timing (idle, per photo, order)"
+    say "  3) look (quality, fill, blur)"
+    say "  4) overlay (clock, date, caption)"
+    say "  5) cache"
+    say "  6) idle + lock screen"
+    say "  7) check everything (doctor)"
+    say "  s) save    q) quit    x) uninstall"
+    printf '  > '
+    read -r choice || choice=s
+    case $choice in
+      1) menu_photos ;;
+      2) menu_timing ;;
+      3) menu_look ;;
+      4) menu_overlay ;;
+      5) menu_cache ;;
+      6) menu_timing_lock ;;
+      7) cmd_doctor ;;
+      s|S) save_or_quit && return ;;
+      q|Q) quit_without_saving; return ;;
+      x|X) cmd_uninstall; return ;;
+    esac
+  done
+}
+
+save_or_quit() {
+  stage_config || return 1
+  if install_config; then
+    MERGED=$(lua "$LOADER" "$CONFIG"); assign_vars; DIRTY=0
+    say "  saved"
+    return 0
+  fi
+  return 1
+}
+
+quit_without_saving() {
+  if (( DIRTY )); then
+    ask "discard your changes?" n || { save_or_quit && return; }
+  fi
+  say "bye"
+}
+
+# ---------------------------------------------------------------------- dispatch
+
+usage() {
+  cat <<'USAGE'
+oimmich-config — edit the oimmich screensaver's settings from a terminal.
+
+  oimmich-config                     interactive menu
+  oimmich-config doctor              server, key, plugin and cache in one page
+  oimmich-config albums [--json]     album catalog, read from your Immich
+  oimmich-config people [--json]     person catalog, read from your Immich
+  oimmich-config get <key>           print one effective setting
+  oimmich-config set <k>=<v> [...]   write settings (backups first)
+  oimmich-config timing --idle 150 [--lock-after 10]
+  oimmich-config cache [--clear|--prune]
+  oimmich-config uninstall [--purge]
+
+Keys are the dotted names from the README: server.url, source.albums,
+display.idle_seconds, sizing.quality, overlay.position, cache.max_gb, ...
+
+The API key is never read, printed or changed by this tool: it reports the file's
+existence, mode and size, and scripts/immich.sh uses it. Environment:
+OIMMICH_CONFIG (config.lua path), OIMMICH_SHELL_JSON (shell.json path).
+USAGE
+}
+
+case ${1:-} in
+  "" )            load_config || exit 1; main_menu ;;
+  -h|--help|help) usage ;;
+  doctor)         load_config >/dev/null 2>&1; cmd_doctor ;;
+  albums)         shift; cmd_catalog albums "${1:-}" ;;
+  people)         shift; cmd_catalog people "${1:-}" ;;
+  get)            shift; cmd_get "$@" ;;
+  set)            shift; cmd_set "$@" ;;
+  timing)         shift; cmd_timing "$@" ;;
+  cache)          shift; cmd_cache "${1:-}" ;;
+  uninstall)      shift; cmd_uninstall "${1:-}" ;;
+  * )             die "unknown command: $1 (try --help)" ;;
+esac
