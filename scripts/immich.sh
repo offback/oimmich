@@ -146,7 +146,13 @@ chmod 600 -- "$HDR_FILE"
 printf 'header = "x-api-key: %s"\n' "$(printf '%s' "$KEY" | sed 's/[\\"]/\\&/g')" > "$HDR_FILE" ||
   die "cannot write $HDR_FILE"
 
+# `--proto '=https,http'` is not about server.url (already checked by the loader):
+# it stops any other scheme -- file://, ftp://, dict:// -- from being fetched or
+# redirected to, which matters because the header file above is handed to every
+# request this array makes. http is still allowed on purpose: loopback test
+# servers and the README's "http if you must" case.
 CURL_BASE=(curl -sS --connect-timeout 5 --max-time 45 --retry 2 --retry-delay 1
+           --proto '=https,http'
            -K "$HDR_FILE" -H 'accept: application/json')
 [[ $VERIFY_TLS == "false" ]] && CURL_BASE+=(-k)
 # --fail-with-body for API JSON so an HTML error page is never parsed as data;

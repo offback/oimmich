@@ -264,6 +264,89 @@ class ConfigTool(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout.strip(), "")
 
+    # -- what the api key travels over ------------------------------------
+
+    def doctor_for(self, url, verify=None):
+        """Doctor for one server.url, offline: no GitHub, no real host.
+
+        A plugin install and a shell.json are created so the plugin/screensaver
+        checks pass: the point of these tests is one particular warning, and a
+        pre-existing failure (ok=1) would hide whether the warning caused one.
+        """
+        (self.home / ".config/omarchy/plugins/io.github.offback.oimmich").mkdir(
+            parents=True, exist_ok=True)
+        self.shell_json.write_text(json.dumps({"idle": {"screensaver": 0, "lock": 660}}))
+        self.config.write_text(
+            'return {\n'
+            '  server = { url = "%s", api_key_file = "%s"%s },\n'
+            '  cache = { dir = "%s" },\n'
+            '}\n' % (url, self.keyfile,
+                     '' if verify is None else ', verify_tls = %s' % verify,
+                     self.tmp / "cache"))
+        return self.run_tool("doctor", env=dict(self.env, OIMMICH_NO_NET="1"))
+
+    def test_doctor_warns_when_the_key_goes_out_over_plain_http(self):
+        # .invalid never resolves (RFC 6761), so the check fails fast. The warning
+        # must not depend on the server answering: an unreachable host over http is
+        # still an unencrypted key.
+        proc = self.doctor_for("http://oimmich-test.invalid:2283")
+        self.assertIn("WARN http, not https", proc.stdout)
+        self.assertIn("cleartext to oimmich-test.invalid", proc.stdout)
+        self.assertIn("(http, cleartext)", proc.stdout)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("something above needs attention", proc.stdout)
+
+    def test_doctor_does_not_warn_about_plain_http_on_loopback(self):
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        proc = self.doctor_for("http://127.0.0.1:%d" % port)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("server   http://127.0.0.1:%d  (http)" % port, proc.stdout)
+        self.assertNotIn("WARN", proc.stdout)
+        self.assertNotIn("cleartext", proc.stdout)
+        self.assertIn("all checks passed", proc.stdout)
+
+    def test_doctor_warns_when_tls_verification_is_off(self):
+        proc = self.doctor_for("https://oimmich-test.invalid", verify="false")
+        self.assertIn("verify_tls = false", proc.stdout)
+        self.assertIn("WARN verify_tls = false", proc.stdout)
+        self.assertIn("whoever answers", proc.stdout)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+
+    def test_doctor_stays_quiet_when_tls_verification_is_on(self):
+        proc = self.doctor_for("https://oimmich-test.invalid")
+        self.assertIn("tls      verify_tls = true", proc.stdout)
+        self.assertIn("(https)", proc.stdout)
+        self.assertNotIn("WARN", proc.stdout)
+
+    def test_a_cleartext_url_is_also_noted_where_the_config_is_loaded(self):
+        # stderr, and not only in doctor: `get`/`set` are what people run, and doctor
+        # is what they run after something already looks wrong. stdout stays clean so
+        # `get` is still machine-readable.
+        self.config.write_text(
+            'return {\n'
+            '  server = { url = "http://oimmich-test.invalid:2283", api_key_file = "%s" },\n'
+            '  cache = { dir = "%s" },\n'
+            '}\n' % (self.keyfile, self.tmp / "cache"))
+
+        proc = self.run_tool("get", "display.idle_seconds")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "150")
+        self.assertIn("the api key is sent unencrypted to oimmich-test.invalid",
+                      proc.stderr)
+
+        # And the loopback case says nothing, so a local test server is not noisy.
+        self.config.write_text(
+            'return {\n'
+            '  server = { url = "http://127.0.0.1:2283", api_key_file = "%s" },\n'
+            '  cache = { dir = "%s" },\n'
+            '}\n' % (self.keyfile, self.tmp / "cache"))
+        quiet = self.run_tool("get", "display.idle_seconds")
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertNotIn("unencrypted", quiet.stderr)
+
     # -- the menu ---------------------------------------------------------
 
     def test_the_photos_menu_shows_names_next_to_the_ids(self):

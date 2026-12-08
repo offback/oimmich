@@ -85,6 +85,50 @@ ask() {  # prompt, default answer as $2 (y/n)
 MERGED=""
 FRESH=0
 
+# ----------------------------------------------------------------- url safety
+
+# The two facts doctor has to report: which scheme the api key travels under, and
+# whether certificate checking is on. Both are plain string work on server.url —
+# no URL library, no globbing — because a wrong guess here is a warning that never
+# fires, which is worse than none.
+
+url_scheme() {  # "http://host/x" -> "http"
+  local s=${1%%://*}
+  printf '%s' "${s,,}"
+}
+
+url_host() {  # "http://user@host:2283/x" -> "host"; "[::1]:80" -> "::1"
+  local rest=${1#*://}
+  rest=${rest%%/*}
+  rest=${rest##*@}
+  if [[ $rest == \[* ]]; then rest=${rest%%]*}; rest=${rest#\[}; else rest=${rest%%:*}; fi
+  # "localhost." is the same machine: a trailing dot must not turn the warning on.
+  rest=${rest%.}
+  printf '%s' "${rest,,}"
+}
+
+# localhost, the whole 127/8, IPv6 loopback and the "any address" a local bind
+# shows up as: none of these leave the machine, so none of them carry the key off
+# it. Anything else over http is a cleartext key.
+is_loopback_host() {
+  case ${1,,} in
+    localhost|localhost.localdomain|ip6-localhost|ip6-loopback|::1|0.0.0.0) return 0 ;;
+    127.*) return 0 ;;
+  esac
+  return 1
+}
+
+# The host the api key would reach unencrypted, or nothing when it is safe. One
+# function, so `doctor` and the config tool's own note cannot drift apart.
+cleartext_host() {
+  local url=$1
+  [[ $(url_scheme "$url") == http ]] || return 0
+  local host
+  host=$(url_host "$url")
+  is_loopback_host "$host" && return 0
+  printf '%s' "$host"
+}
+
 # Load the user's config through the same loader the plugin uses, so the tool and
 # the slideshow can never disagree about what is set. A missing file is not an
 # error: that is a fresh install, and the defaults are the starting point.
@@ -105,6 +149,13 @@ load_config() {
     return 1
   fi
   assign_vars
+  # Said once, wherever the setting is adopted from — not only in `doctor`, which
+  # is a command people run after something already looks wrong. stderr, so it
+  # stays out of `get`'s output.
+  local clear
+  clear=$(cleartext_host "${URL:-}")
+  [[ -z $clear ]] ||
+    note "note: server.url is http, so the api key is sent unencrypted to $clear — use https ('oimmich-config doctor' says more)"
   return 0
 }
 
@@ -674,6 +725,24 @@ version_gt() {
   return 1
 }
 
+# immich.sh check answers "server  <url>" and then its report, one line each. The
+# scheme is appended to that first line and the whole block is prefixed with the
+# label, so a reader sees how the key is travelling without opening the config.
+doctor_server_block() {  # $1 = the check's output, control characters already gone
+  local line first=1 url=${URL:-} scheme mark
+  while IFS= read -r line; do
+    line=${line#server  }
+    if (( first )) && [[ -n $url && $line == "$url"* ]]; then
+      scheme=$(url_scheme "$url")
+      mark=$scheme
+      [[ -z $(cleartext_host "$url") ]] || mark="$scheme, cleartext"
+      line="$line  ($mark)"
+    fi
+    say "server   $line"
+    first=0
+  done <<<"$1"
+}
+
 cmd_doctor() {
   local ok=0
 
@@ -715,12 +784,28 @@ cmd_doctor() {
   local staged out
   staged=$(staged_path)
   if out=$("$IMMICH" check "$staged" 2>&1); then
-    printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177' |
-      sed -e 's/^server  //' -e 's/^/server   /'
+    doctor_server_block "$(printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177')"
   else
-    printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177' |
-      sed -e 's/^server  //' -e 's/^/server   /'
+    doctor_server_block "$(printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177')"
     ok=1
+  fi
+
+  # What the key is sent over. Both of these make the key readable by someone who
+  # is on the path, and both are one config line away from being right -- but only
+  # one of them looks wrong on the page. Reported whether or not the server
+  # answered: an unreachable host is not a reason to stay quiet about this.
+  local clearhost
+  clearhost=$(cleartext_host "${URL:-}")
+  if [[ -n $clearhost ]]; then
+    say "         WARN http, not https: the api key is sent in cleartext to $clearhost"
+    ok=1
+  fi
+  if [[ ${VERIFY:-true} == false ]]; then
+    say "tls      verify_tls = false  (certificate not checked)"
+    say "         WARN verify_tls = false: the api key is sent to whoever answers for this host"
+    ok=1
+  else
+    say "tls      verify_tls = true"
   fi
 
   # Is this server behind the newest Immich release? One cached GitHub GET a day,
