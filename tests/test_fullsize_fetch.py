@@ -55,13 +55,17 @@ class FullsizeFetch(unittest.TestCase):
                                        quality=quality, cache=cache))
         return config, cache
 
+    def fetch_with(self, config):
+        """One fetch against an existing config. Returns the CompletedProcess."""
+        return subprocess.run(["bash", str(SCRIPT), "fetch", str(config), ASSET],
+                              capture_output=True, text=True, timeout=60)
+
     def run_fetch(self, quality="preview", redirect=None):
         """Fetch one asset. Returns (returncode, stdout, stderr, cached files)."""
         self.server.fullsize_redirect = redirect
         self.server.requests_seen.clear()
         config, cache = self.write_config(quality)
-        proc = subprocess.run(["bash", str(SCRIPT), "fetch", str(config), ASSET],
-                              capture_output=True, text=True, timeout=60)
+        proc = self.fetch_with(config)
         images = sorted(p.name for p in (cache / "img").glob("*")
                         if p.suffix != ".json") if (cache / "img").exists() else []
         return proc.returncode, proc.stdout, proc.stderr, images
@@ -118,6 +122,37 @@ class FullsizeFetch(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("redirect", err.lower())
         self.assertEqual(images, [])
+
+    # Cached images are named by asset id alone, so the quality has to be part of
+    # what the cache is bound to. Without it, switching to fullsize on a 4K panel
+    # changed nothing for photos already cached, and the setting looked dead
+    # until eviction happened to replace them.
+
+    def test_a_cached_preview_does_not_answer_a_fullsize_request(self):
+        self.server.fullsize_redirect = "original?"
+        config, cache = self.write_config("preview")
+
+        first = self.fetch_with(config)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue((cache / "img" / (ASSET + ".jpg")).exists(), first.stdout)
+
+        # Same config again: a cache hit, and no request at all.
+        self.server.requests_seen.clear()
+        again = self.fetch_with(config)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.server.requests_seen, [],
+                         "a repeat fetch must be served from the cache")
+
+        # Only the quality differs. The preview must not satisfy it.
+        fullsize = config.parent / "fullsize.lua"
+        fullsize.write_text(CONFIG.format(port=self.port, key=config.parent / "key",
+                                          quality="fullsize", cache=cache))
+        self.server.requests_seen.clear()
+        second = self.fetch_with(fullsize)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("cache reset", second.stderr, second.stderr)
+        self.assertIn("/api/assets/%s/original" % ASSET,
+                      "\n".join(self.server.requests_seen))
 
     # `check` is step 4 of the README's install. It probed the thumbnail with a
     # bare "http 200 or fail", so a fullsize setup -- which Immich answers with a

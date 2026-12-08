@@ -101,7 +101,11 @@ mkdir -p "$IMG_DIR"
 # previous library kept being shown under the new configuration, restarts
 # included, because an unreachable new server just means "keep the old manifest".
 # The key itself is never stored — only the first 16 hex digits of its sha256.
-ORIGIN=$(printf '%s\n%s\n' "$URL" "$(printf '%s' "$KEY" | sha256sum | cut -c1-16)" |
+#
+# The image quality belongs here too: a cached file is keyed by asset id alone,
+# so a preview cached yesterday would answer a fullsize request today and the
+# setting would look dead until eviction happened to replace it.
+ORIGIN=$(printf '%s\n%s\n%s\n' "$URL" "$(printf '%s' "$KEY" | sha256sum | cut -c1-16)" "$QUALITY" |
          sha256sum | cut -d' ' -f1)
 if [[ ! -f $ORIGIN_FILE || $(cat "$ORIGIN_FILE" 2>/dev/null) != "$ORIGIN" ]]; then
   had_cache=0
@@ -113,7 +117,7 @@ if [[ ! -f $ORIGIN_FILE || $(cat "$ORIGIN_FILE" 2>/dev/null) != "$ORIGIN" ]]; th
   find "$IMG_DIR" -maxdepth 1 -type f ! -name '.*' -delete 2>/dev/null || true
   rm -f "$MANIFEST" "$MANIFEST_STAMP" "$MANIFEST_SRC"
   printf '%s\n' "$ORIGIN" > "$ORIGIN_FILE.tmp.$$" && mv -f "$ORIGIN_FILE.tmp.$$" "$ORIGIN_FILE"
-  if (( had_cache )); then note "cache reset: server or api key changed"; fi
+  if (( had_cache )); then note "cache reset: server, api key or image quality changed"; fi
 fi
 
 CURL_BASE=(curl -sS --connect-timeout 5 --max-time 45 --retry 2 --retry-delay 1
