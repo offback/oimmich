@@ -83,6 +83,9 @@ class FakeImmich(ThreadingHTTPServer):
     # object-storage URL when originals live in S3), so the fetch has to resolve
     # both shapes.
     fullsize_redirect: str | None = None
+    # A key without asset.download: /original answers 403. Lets a test prove that
+    # following the fullsize redirect actually tests the permission it needs.
+    deny_original: bool = False
     # Every path this server was asked for, so a test can prove a request was
     # never made -- e.g. that the api key was not sent to a foreign host.
     requests_seen: list[str]
@@ -91,6 +94,7 @@ class FakeImmich(ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
         self.requests_seen = []
         self.fullsize_redirect = None
+        self.deny_original = False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -171,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(THUMBNAIL)
             return
         if self.path.startswith("/api/assets/") and "/original" in self.path:
-            if "x-api-key" not in {k.lower() for k in self.headers.keys()}:
+            if self.srv.deny_original or "x-api-key" not in {k.lower() for k in self.headers.keys()}:
                 self._json({"message": "Missing required permission: asset.download"}, 403)
                 return
             self.send_response(200)

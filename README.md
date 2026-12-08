@@ -125,6 +125,13 @@ assets  readable  (asset.read ok)
 images  157183 bytes for one preview  (asset.view ok)
 ```
 
+With `sizing.quality = "fullsize"` the probe follows Immich's redirect rather
+than treating it as a failure: the line then reads
+`images  … bytes for one fullsize  (asset.view + asset.download ok)`. It is the
+same download the slideshow performs, so a redirect that leaves `server.url`
+(originals in object storage, a CDN) is refused here exactly as it is later, and
+a key without `asset.download` is named as such instead of passing.
+
 Then wait for the idle timeout, or force it immediately:
 
 ```bash
@@ -277,6 +284,7 @@ Cache and key are yours to keep or delete:
 | `cannot list people: names in source.people need person.read` | a name was used and the key cannot read `/api/people` | use the person's UUID instead, or add `person.read` to the key |
 | `person not found: <name>` | the name in `source.people` matches no named person (unnamed face clusters have no name) | use the UUID |
 | `download failed for <id> (http 403) - fullsize needs asset.download on the key` | `sizing.quality = "fullsize"` and the key lacks `asset.download`; Immich redirects a fullsize request to `/original`, which wants that permission | add `asset.download`, or leave `quality` at `preview` |
+| `thumbnail fetch failed (http 403) - fullsize needs asset.download on the key` | the same, seen by `check`: it followed the fullsize redirect to `/original` and was refused | add `asset.download`, or leave `quality` at `preview` |
 | `refusing to follow the download redirect … another host` | Immich served a redirect off `server.url` (object storage, a CDN) | deliberate: the `x-api-key` header is never sent to a third host. Use `preview`, or keep originals on the Immich host |
 | 404 on individual photos | Immich has no media for that asset: skipped, and remembered for the session so it is not re-probed on every refill (`skip-missing-media`) |
 | Every photo is skipped, then `hidden: no-usable-assets` | every asset in the list answered 404 | the `skip-missing-media` lines name them; a restart probes each once |

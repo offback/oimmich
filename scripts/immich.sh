@@ -131,6 +131,68 @@ api_get() { "${CURL[@]}" "$URL$1"; }
 
 api_post() { "${CURL[@]}" -H 'content-type: application/json' -d "$2" "$URL$1"; }
 
+# One image download, following Immich's redirects by hand.
+#
+# `?size=fullsize` is answered with a redirect -- `location: original?` here,
+# and a signed object-storage URL when Immich keeps originals in S3. Follow it
+# by hand rather than with curl -L: -L carries every custom header, the api key
+# included, to whatever host the Location names. A redirect that stays on this
+# server is re-requested with the key; anything else is refused, because the key
+# must never leave server.url.
+#
+# Both callers need the same walk -- `fetch` for the photo, `check` for its
+# probe, which used to accept only http 200 and therefore failed for every
+# fullsize setup, blaming asset.view for a redirect. Bash returns one value, so
+# the answer arrives in globals: DL_CODE the final status (the number curl
+# printed), DL_RC curl's own exit status, DL_CTYPE / DL_CLEN from the final
+# response's headers. What a status means is the caller's business; the three
+# cases with no way forward -- off-host redirect, missing Location, a loop --
+# die here.
+DL_CODE="" DL_RC=0 DL_CTYPE="" DL_CLEN=""
+
+download_asset() {
+  local id=$1 out=$2
+  local hdr target code rc loc next base hops=0
+  hdr=$(mktemp)
+  target="$URL/api/assets/$id/thumbnail?size=$QUALITY"
+  while :; do
+    : > "$out"
+    rc=0
+    code=$("${CURL_BASE[@]}" -o "$out" -D "$hdr" -w '%{http_code}' "$target") || rc=$?
+    # Only redirects are worth following; 404 and curl failures are answers.
+    [[ $rc == 0 && $code == 30[1278] ]] || break
+    loc=$(awk 'BEGIN{IGNORECASE=1} /^location:/ { sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit }' "$hdr")
+    if [[ $loc == http://* || $loc == https://* ]]; then
+      if [[ $loc == "$URL/"* ]]; then
+        next=$loc
+      else
+        rm -f "$out" "$hdr"
+        die "refusing to follow the download redirect for $id to another host (${loc%%\?*}): the api key must not leave $URL"
+      fi
+    elif [[ $loc == /* ]]; then
+      next="$URL$loc"
+    elif [[ -n $loc ]]; then
+      # Relative to the requested path: /api/assets/<id>/thumbnail -> .../original
+      base=${target%%\?*}
+      next="${base%/*}/$loc"
+    else
+      rm -f "$out" "$hdr"
+      die "download redirect for $id carries no Location"
+    fi
+    hops=$((hops + 1))
+    if (( hops > 3 )); then
+      rm -f "$out" "$hdr"
+      die "download redirect loop for $id after $hops hops"
+    fi
+    target=$next
+  done
+  DL_CTYPE=$(awk 'BEGIN{IGNORECASE=1} /^content-type:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
+  DL_CLEN=$(awk 'BEGIN{IGNORECASE=1} /^content-length:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
+  rm -f "$hdr"
+  DL_CODE=$code
+  DL_RC=$rc
+}
+
 # Person references may be UUIDs or names. A UUID costs nothing extra:
 # filter.personIds is covered by asset.read like any other filter. A name has to
 # be looked up in /api/people, which is person.read — so a name fails loudly when
@@ -236,14 +298,37 @@ cmd_check() {
   id=$(jq -r '.assets.items[0].id // empty' <<<"$one")
   [[ -n $id ]] || die "no images in this library"
 
-  local tmp code
+  local tmp
   tmp=$(mktemp)
-  code=$("${CURL[@]}" -o "$tmp" -w '%{http_code}' "$URL/api/assets/$id/thumbnail?size=$QUALITY") || true
+  # The same walk `fetch` uses, redirects included. Immich answers a fullsize
+  # request with a 302 to /original, so a bare "200 or nothing" test failed for
+  # every fullsize setup and blamed asset.view for a redirect -- and accepting
+  # the 302 alone would report green while fetch 403s, because the permission
+  # belongs to the request after it.
+  download_asset "$id" "$tmp"
   local bytes
   bytes=$(wc -c < "$tmp")
   rm -f "$tmp"
-  [[ $code == 200 ]] || die "thumbnail fetch failed (http $code) - asset.view may be missing"
-  printf 'images  %s bytes for one %s  (asset.view ok)\n' "$bytes" "$QUALITY"
+  if [[ $DL_CODE == 404 ]]; then
+    die "no media for asset $id (Immich answered 404)"
+  fi
+  if (( DL_RC != 0 )); then
+    die "thumbnail fetch interrupted (curl exit $DL_RC)"
+  fi
+  if [[ $DL_CODE == 403 ]]; then
+    if [[ $QUALITY == "fullsize" ]]; then
+      die "thumbnail fetch failed (http 403) - fullsize needs asset.download on the key"
+    fi
+    die "thumbnail fetch failed (http 403) - asset.view may be missing"
+  fi
+  if [[ $DL_CODE != 200 ]]; then
+    die "thumbnail fetch failed (http $DL_CODE)"
+  fi
+  if [[ $QUALITY == "fullsize" ]]; then
+    printf 'images  %s bytes for one %s  (asset.view + asset.download ok)\n' "$bytes" "$QUALITY"
+  else
+    printf 'images  %s bytes for one %s  (asset.view ok)\n' "$bytes" "$QUALITY"
+  fi
 }
 
 # ---------------------------------------------------------------- list
@@ -489,56 +574,21 @@ cmd_fetch() {
     return 0
   fi
 
-  local tmp hdr code ctype clen rc=0 got target hops=0
+  local tmp code ctype clen rc got
   tmp=$(mktemp "$IMG_DIR/.$id.XXXXXX")
-  hdr=$(mktemp)
-  target="$URL/api/assets/$id/thumbnail?size=$QUALITY"
   # curl's exit status is the only proof the transfer finished. -w still prints
   # 200 for a body cut short by --max-time or a dropped connection, and such a
   # file passed the size check and then stayed in the cache for good: a corrupt
   # photo, served as if it were a cache hit, forever.
   #
-  # `?size=fullsize` is answered with a redirect -- `location: original?` here,
-  # and a signed object-storage URL when Immich keeps originals in S3. Follow it
-  # by hand rather than with curl -L: -L carries every custom header, the api key
-  # included, to whatever host the Location names. A redirect that stays on this
-  # server is re-requested with the key; anything else is refused, because the
-  # key must never leave server.url.
-  while :; do
-    : > "$tmp"
-    rc=0
-    code=$("${CURL_BASE[@]}" -o "$tmp" -D "$hdr" -w '%{http_code}' "$target") || rc=$?
-    # Only redirects are worth following; 404 and curl failures are answers.
-    [[ $rc == 0 && $code == 30[1278] ]] || break
-    local loc next base
-    loc=$(awk 'BEGIN{IGNORECASE=1} /^location:/ { sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit }' "$hdr")
-    if [[ $loc == http://* || $loc == https://* ]]; then
-      if [[ $loc == "$URL/"* ]]; then
-        next=$loc
-      else
-        rm -f "$tmp" "$hdr"
-        die "refusing to follow the download redirect for $id to another host (${loc%%\?*}): the api key must not leave $URL"
-      fi
-    elif [[ $loc == /* ]]; then
-      next="$URL$loc"
-    elif [[ -n $loc ]]; then
-      # Relative to the requested path: /api/assets/<id>/thumbnail -> .../original
-      base=${target%%\?*}
-      next="${base%/*}/$loc"
-    else
-      rm -f "$tmp" "$hdr"
-      die "download redirect for $id carries no Location"
-    fi
-    hops=$((hops + 1))
-    if (( hops > 3 )); then
-      rm -f "$tmp" "$hdr"
-      die "download redirect loop for $id after $hops hops"
-    fi
-    target=$next
-  done
-  ctype=$(awk 'BEGIN{IGNORECASE=1} /^content-type:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
-  clen=$(awk 'BEGIN{IGNORECASE=1} /^content-length:/ { gsub(/\r/,""); print $2; exit }' "$hdr")
-  rm -f "$hdr"
+  # The redirect walk lives in download_asset, shared with `check`: fullsize is
+  # answered with a redirect to the original, and the api key must never follow
+  # it off server.url.
+  download_asset "$id" "$tmp"
+  code=$DL_CODE
+  rc=$DL_RC
+  ctype=$DL_CTYPE
+  clen=$DL_CLEN
 
   # 404 first: it is an answer, not a failure, and curl exits 0 for it.
   if [[ $code == 404 ]]; then

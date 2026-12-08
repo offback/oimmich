@@ -42,10 +42,8 @@ class FullsizeFetch(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def run_fetch(self, quality="preview", redirect=None):
-        """Fetch one asset. Returns (returncode, stdout, stderr, cached files)."""
-        self.server.fullsize_redirect = redirect
-        self.server.requests_seen.clear()
+    def write_config(self, quality="preview"):
+        """A throwaway key, cache and config. Returns (config path, cache dir)."""
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="oimmich-fetch-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         key_file = tmp / "key"
@@ -55,11 +53,27 @@ class FullsizeFetch(unittest.TestCase):
         config = tmp / "config.lua"
         config.write_text(CONFIG.format(port=self.port, key=key_file,
                                        quality=quality, cache=cache))
+        return config, cache
+
+    def run_fetch(self, quality="preview", redirect=None):
+        """Fetch one asset. Returns (returncode, stdout, stderr, cached files)."""
+        self.server.fullsize_redirect = redirect
+        self.server.requests_seen.clear()
+        config, cache = self.write_config(quality)
         proc = subprocess.run(["bash", str(SCRIPT), "fetch", str(config), ASSET],
                               capture_output=True, text=True, timeout=60)
         images = sorted(p.name for p in (cache / "img").glob("*")
                         if p.suffix != ".json") if (cache / "img").exists() else []
         return proc.returncode, proc.stdout, proc.stderr, images
+
+    def run_check(self, quality="preview", redirect=None, deny_original=False):
+        """Run the install check. Returns the CompletedProcess."""
+        self.server.fullsize_redirect = redirect
+        self.server.deny_original = deny_original
+        self.server.requests_seen.clear()
+        config, _ = self.write_config(quality)
+        return subprocess.run(["bash", str(SCRIPT), "check", str(config)],
+                              capture_output=True, text=True, timeout=60)
 
     def test_preview_is_fetched_without_a_redirect(self):
         rc, out, err, images = self.run_fetch()
@@ -104,6 +118,39 @@ class FullsizeFetch(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("redirect", err.lower())
         self.assertEqual(images, [])
+
+    # `check` is step 4 of the README's install. It probed the thumbnail with a
+    # bare "http 200 or fail", so a fullsize setup -- which Immich answers with a
+    # 302 to /original -- failed the check and blamed asset.view for a redirect.
+
+    def test_check_follows_the_fullsize_redirect_and_passes(self):
+        proc = self.run_check(quality="fullsize", redirect="original?")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("asset.download ok", proc.stdout, proc.stdout)
+        self.assertIn("/api/assets/%s/original" % ASSET,
+                      "\n".join(self.server.requests_seen))
+
+    def test_check_names_the_missing_download_permission(self):
+        # Green on the 302 alone would be a lie: the permission belongs to the
+        # request after it, so the check has to follow and report the 403.
+        proc = self.run_check(quality="fullsize", redirect="original?",
+                              deny_original=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("asset.download", proc.stderr)
+        self.assertNotIn("asset.view", proc.stderr)
+
+    def test_check_refuses_an_off_host_fullsize_redirect(self):
+        # Same rule as the fetch: with originals in S3 the key cannot follow, and
+        # a check that says "ok" there would send the user chasing a 403 later.
+        other, other_port = fake_immich.start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        proc = self.run_check(
+            quality="fullsize",
+            redirect="http://127.0.0.1:%d/steal-key" % other_port)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("another host", proc.stderr)
+        self.assertEqual(other.requests_seen, [])
 
 
 if __name__ == "__main__":
