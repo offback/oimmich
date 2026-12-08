@@ -195,7 +195,6 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `sizing.darken` | `0.12` | How much the blurred fill is dimmed, `0`–`0.9` |
 | `overlay.clock` / `.date` / `.caption` | `false` | Text over the photo: time, weekday+date, and the photo's own date and place |
 | `overlay.position` | `bottom-left` | `bottom-left`, `bottom-right`, `top-left`, `top-right` |
-| `monitors.mode` | `same` | `same` photo on every screen, or `independent` |
 | `cache.dir` | `~/.cache/oimmich` | Image + manifest cache |
 | `cache.max_gb` | `2` | Cache size cap, evicted oldest-first. Eviction runs at startup, then every six hours |
 | `cache.refresh_minutes` | `60` | How often the photo list is refreshed. A change to `source.*` still rebuilds immediately |
@@ -296,6 +295,7 @@ Cache and key are yours to keep or delete:
 | Slideshow flashes and disappears | pointer/cursor over the screen moving during the arm window |
 | Bar and notifications vanish | plugin threw inside the shell: `omarchy restart shell`, then report it |
 | Config changes ignored | check the shell console for `oimmich config errors:` |
+| Console says `unknown config keys: monitors` | `monitors.mode` was removed: the plugin has only ever shown the same photo on every screen, so the key never did anything | delete the `monitors` block; every screen already behaves that way |
 | Photos never appear, log says `manifest unreadable` | the fetch script failed; the `oimmich manifest stderr:` line right after it says why — usually a wrong `server.api_key_file` |
 | `manifest hit the 400 page cap` | the library is bigger than 400 pages of 1000, or paging is looping: the build now fails instead of caching a prefix | narrow `source.albums`, `source.people` or the date window, or raise the cap in `scripts/immich.sh` |
 | Every photo appears after editing `source.albums` / `source.people` | the value is not a list — `albums = "Camera"` or `people = "<uuid>"` is rejected instead of being read as "everything" | `config errors: source.albums must be a list …` / `source.people must be a list …` |

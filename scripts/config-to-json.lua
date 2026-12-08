@@ -44,9 +44,6 @@ local DEFAULTS = {
     caption = false,
     position = "bottom-left",
   },
-  monitors = {
-    mode = "same",
-  },
   cache = {
     dir = "~/.cache/oimmich",
     max_gb = 2,
@@ -60,7 +57,6 @@ local RULES = {
   ["display.order"] = { enum = { "shuffle", "sequential" } },
   ["sizing.quality"] = { enum = { "preview", "fullsize" } },
   ["sizing.fill"] = { enum = { "blur", "black", "solid" } },
-  ["monitors.mode"] = { enum = { "same", "independent" } },
   ["overlay.position"] = { enum = { "bottom-left", "bottom-right", "top-left", "top-right" } },
   ["display.idle_seconds"] = { int = true, min = 0, max = 86400 },
   ["display.seconds_per_photo"] = { int = true, min = 3, max = 3600 },

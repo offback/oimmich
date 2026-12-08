@@ -56,10 +56,6 @@ return {
     position = "bottom-left",  -- bottom-left | bottom-right | top-left | top-right
   },
 
-  monitors = {
-    mode = "same",       -- "same" | "independent"
-  },
-
   cache = {
     dir = "~/.cache/oimmich",
     max_gb = 2,
