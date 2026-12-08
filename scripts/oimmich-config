@@ -27,6 +27,10 @@
 
 set -uo pipefail
 
+# This tool writes config files and reads a photo catalog; nothing it creates
+# should be readable by another account on the machine.
+umask 077
+
 SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
 PLUGIN_DIR=$(cd -- "$(dirname -- "$SELF")/.." && pwd)
 SCRIPTS=$PLUGIN_DIR/scripts
@@ -299,9 +303,15 @@ catalog_json() {  # $1 = albums|people
 }
 
 catalog_tsv() {  # id<TAB>label<TAB>detail
+  # Control characters are stripped: these names come from the server and are
+  # printed to a terminal, where an escape sequence can repaint the screen or
+  # write the clipboard (OSC 52). The --json output keeps them, for tooling.
   case $1 in
-    albums) jq -r '.[] | [.id, (.name // ""), (if .count then "\(.count) photos" else "" end)] | @tsv' ;;
-    people) jq -r '.[] | [.id, (if .name == null then "(unnamed)" else .name end),
+    albums) jq -r '.[] | [.id, ((.name // "") | gsub("[[:cntrl:]]"; "")),
+                           (if .count then "\(.count) photos" else "" end)] | @tsv' ;;
+    people) jq -r '.[] | [.id,
+                           ((if .name == null then "(unnamed)" else .name end)
+                            | gsub("[[:cntrl:]]"; "")),
                            (if .hidden then "hidden" else "" end)] | @tsv' ;;
   esac
 }
@@ -518,9 +528,42 @@ cmd_cache() {
   esac
 }
 
+# Deleting the cache is `rm -rf`, so the path is canonicalised first and then has
+# to be a private subdirectory of $HOME or /tmp: never $HOME itself, never one of
+# its parents, never a shared root. String comparison was not enough -- "$HOME/.."
+# is a different string from "$HOME" and the same directory tree is above it.
 guard_cache_dir() {
-  [[ -n ${CACHEDIR:-} && $CACHEDIR == /* && $CACHEDIR != "/" && $CACHEDIR != "$HOME" ]] ||
-    { note "refusing to delete '$CACHEDIR'"; return 1; }
+  local resolved
+  [[ -n ${CACHEDIR:-} ]] || { note "cache.dir is empty"; return 1; }
+  resolved=$(realpath -m -- "$CACHEDIR" 2>/dev/null) || { note "cannot resolve '$CACHEDIR'"; return 1; }
+  case $resolved in
+    "$HOME"/?*|/tmp/?*) ;;
+    *) note "refusing to delete '$CACHEDIR' (not inside your home directory or /tmp)"; return 1 ;;
+  esac
+  case $HOME in
+    "$resolved"|"$resolved"/*)
+      note "refusing to delete '$resolved' (it contains your home directory)"
+      return 1 ;;
+  esac
+  return 0
+}
+
+# Same rule for the config directory, minus the /tmp allowance: the tool only ever
+# put that directory under $HOME.
+guard_config_dir() {
+  local resolved
+  [[ -n ${CONFIG_DIR:-} ]] || return 1
+  resolved=$(realpath -m -- "$CONFIG_DIR" 2>/dev/null) || return 1
+  case $resolved in
+    "$HOME"/?*) ;;
+    *) note "refusing to delete '$CONFIG_DIR' (not inside your home directory)"; return 1 ;;
+  esac
+  case $HOME in
+    "$resolved"|"$resolved"/*)
+      note "refusing to delete '$resolved' (it contains your home directory)"
+      return 1 ;;
+  esac
+  return 0
 }
 
 cache_size() {
@@ -608,13 +651,17 @@ cmd_doctor() {
     ok=1
   fi
 
-  # Server and permissions
+  # Server and permissions. The output includes strings the server sent (its
+  # version, person labels), so control characters are dropped before it reaches
+  # the terminal.
   local staged out
   staged=$(staged_path)
   if out=$("$IMMICH" check "$staged" 2>&1); then
-    printf '%s\n' "$out" | sed -e 's/^server  //' -e 's/^/server   /'
+    printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177' |
+      sed -e 's/^server  //' -e 's/^/server   /'
   else
-    printf '%s\n' "$out" | sed -e 's/^server  //' -e 's/^/server   /'
+    printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177' |
+      sed -e 's/^server  //' -e 's/^/server   /'
     ok=1
   fi
 
@@ -665,8 +712,14 @@ cmd_uninstall() {
 
   if (( purge )); then
     load_config >/dev/null 2>&1 || true
-    guard_cache_dir && rm -rf -- "$CACHEDIR" && say "  removed $CACHEDIR"
-    rm -rf -- "$CONFIG_DIR" && say "  removed $CONFIG_DIR"
+    if guard_cache_dir; then
+      rm -rf -- "$CACHEDIR" && say "  removed $CACHEDIR"
+    fi
+    if guard_config_dir; then
+      rm -rf -- "$CONFIG_DIR" && say "  removed $CONFIG_DIR"
+    else
+      note "left $CONFIG_DIR alone"
+    fi
   fi
   say "done"
 }
@@ -702,11 +755,11 @@ store_labels() {  # $1 = albums|people, $2 = catalog JSON
       # An entry with no name is still an entry: "(no name)" rather than "",
       # because an empty label reads as "not in the list" further down.
       while IFS=$'\t' read -r id name; do ALBUM_LABEL[$id]=${name:-'(no name)'}; done \
-        < <(jq -r '.[] | [.id, (.name // "")] | @tsv' <<<"$json") ;;
+        < <(jq -r '.[] | [.id, ((.name // "") | gsub("[[:cntrl:]]"; ""))] | @tsv' <<<"$json") ;;
     people)
       CATALOG_PEOPLE_JSON=$json
       while IFS=$'\t' read -r id name; do PERSON_LABEL[$id]=${name:-'(unnamed)'}; done \
-        < <(jq -r '.[] | [.id, (if .name == null then "" else .name end)] | @tsv' <<<"$json") ;;
+        < <(jq -r '.[] | [.id, ((if .name == null then "" else .name end) | gsub("[[:cntrl:]]"; ""))] | @tsv' <<<"$json") ;;
   esac
 }
 

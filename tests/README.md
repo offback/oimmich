@@ -104,3 +104,8 @@ the backup before a hand-written config is replaced, the API key never read or
 changed, `timing` writing `idle.lock = idle + N*60` into `shell.json` without
 disturbing the rest of it, and a catalog failure being reported instead of
 written out as an empty list.
+
+`test_hardening.py` holds the three properties a security pass established: the
+API key is in no process's argv (it travels in a `0600` curl config), the cache is
+`0700`/`0600` whatever the caller's umask, and `cache --clear` refuses a path that
+is not a private subdirectory — with a canary directory that must survive.

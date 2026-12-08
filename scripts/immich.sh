@@ -17,6 +17,11 @@
 
 set -euo pipefail
 
+# Everything this script writes is someone's photo library: private, and not the
+# business of another account on the same machine. 077 makes new dirs 700 and new
+# files 600 without touching the user's own umask.
+umask 077
+
 CMD=${1:-}
 CFG=${2:-}
 ARG=${3:-}
@@ -97,6 +102,9 @@ MANIFEST_SRC="$CACHE_DIR/manifest.json.src"
 ORIGIN_FILE="$CACHE_DIR/origin"
 IMG_DIR="$CACHE_DIR/img"
 mkdir -p "$IMG_DIR"
+# Existing caches from before the umask were 0755 with world-readable captions;
+# tighten the directories on every run rather than only for new installs.
+chmod 700 -- "$CACHE_DIR" "$IMG_DIR" 2>/dev/null || true
 
 # Bind the cache to its origin before anything is fetched. Without this, changing
 # server.url or the key left a still-fresh manifest and its images in place: the
@@ -122,8 +130,24 @@ if [[ ! -f $ORIGIN_FILE || $(cat "$ORIGIN_FILE" 2>/dev/null) != "$ORIGIN" ]]; th
   if (( had_cache )); then note "cache reset: server, api key or image quality changed"; fi
 fi
 
+# The api key must not travel on a command line: /proc/<pid>/cmdline is readable,
+# so a curl started with -H "x-api-key: ..." hands the key to every process on the
+# machine for the life of the request. One 0600 curl config per run carries the
+# header instead; every call in that run, including redirect re-requests,
+# inherits it. The leading dot keeps prune and the origin reset off the file, and
+# the trap removes it.
+HDR_FILE=""
+cleanup_headers() { [[ -n $HDR_FILE ]] && rm -f -- "$HDR_FILE"; return 0; }
+trap cleanup_headers EXIT
+
+HDR_FILE=$(mktemp "$CACHE_DIR/.headers.XXXXXX") || die "cannot create a header file in $CACHE_DIR"
+chmod 600 -- "$HDR_FILE"
+# curl reads `header = "..."` from a config file; the value is escaped for it.
+printf 'header = "x-api-key: %s"\n' "$(printf '%s' "$KEY" | sed 's/[\\"]/\\&/g')" > "$HDR_FILE" ||
+  die "cannot write $HDR_FILE"
+
 CURL_BASE=(curl -sS --connect-timeout 5 --max-time 45 --retry 2 --retry-delay 1
-           -H "x-api-key: $KEY" -H 'accept: application/json')
+           -K "$HDR_FILE" -H 'accept: application/json')
 [[ $VERIFY_TLS == "false" ]] && CURL_BASE+=(-k)
 # --fail-with-body for API JSON so an HTML error page is never parsed as data;
 # the image fetch needs the status code instead, so it uses the bare array.
@@ -548,6 +572,7 @@ caption_json() {
               place: ([.exifInfo.city, .exifInfo.state, .exifInfo.country]
                       | map(select(. != null and . != "")) | join(", "))}' > "$cap" 2>/dev/null || true
     [[ -s $cap ]] || printf '{"date":"","place":""}\n' > "$cap"
+    chmod 600 -- "$cap" 2>/dev/null || true
   fi
   cat "$cap"
 }

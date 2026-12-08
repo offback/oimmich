@@ -56,6 +56,9 @@ PERSON_NAMES = {
     "dddddddd-0000-4000-8000-00000000000c": "Connie ",
     # An unnamed face cluster: no label, still selectable by UUID.
     "dddddddd-0000-4000-8000-00000000000d": None,
+    # A name carrying a terminal escape. Catalogs print names, so anything that
+    # renders them has to strip control characters first.
+    "dddddddd-0000-4000-8000-00000000000e": "\x1b[31mMallory",
 }
 # Keys whose person.read is granted. The others get Immich's 403 body, which is
 # what a name lookup has to report instead of quietly matching nobody.

@@ -165,6 +165,25 @@ class ConfigTool(unittest.TestCase):
         people = json.loads(proc.stdout)
         self.assertIn({"id": HAYLIE, "name": "Haylie", "hidden": False}, people)
 
+    def test_control_characters_in_names_are_stripped_for_the_terminal(self):
+        # Album and person names come from the server and are printed. An escape
+        # sequence there repaints the terminal (or writes the clipboard via OSC
+        # 52), so the human output is stripped while the JSON keeps the bytes.
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+
+        human = self.run_tool("people")
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertNotIn("\x1b", human.stdout)
+        self.assertIn("Mallory", human.stdout)
+
+        raw = self.run_tool("people", "--json")
+        names = [p["name"] for p in json.loads(raw.stdout)]
+        self.assertTrue(any(n and "\x1b" in n for n in names),
+                        "the catalog itself should keep the name as stored: %r" % names)
+
     def test_a_catalog_failure_is_reported_not_guessed(self):
         # A server that is not there: the tool must not write an empty list of
         # albums and pretend the library has none.

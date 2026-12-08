@@ -44,6 +44,11 @@ it as an `x-api-key` header to `server.url` and nowhere else. A download that
 Immich redirects off `server.url` — a signed object-storage URL, say — is refused
 rather than followed, so the key cannot be carried to a third host.
 
+The key also never appears on a command line, where `/proc` would show it: it is
+handed to `curl` in a `0600` config file that is removed when the run exits. And
+everything `cache.dir` holds is `0700`/`0600` regardless of your umask — those are
+your photos, not the machine's.
+
 One thing worth knowing: **`config.lua` is executed, not parsed.**
 `config-to-json.lua` calls `dofile` on it, so it can run any Lua, `os.execute`
 included. That is deliberate — it is your own file in your own home, and it

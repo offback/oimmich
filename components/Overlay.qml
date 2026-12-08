@@ -53,6 +53,7 @@ Item {
     Text {
       visible: root.showClock
       text: Qt.formatTime(root.now, "h:mm AP")
+      textFormat: Text.PlainText
       color: root.textColor
       font.pixelSize: 40
       font.weight: Font.Medium
@@ -63,6 +64,7 @@ Item {
     Text {
       visible: root.showDate
       text: Qt.formatDate(root.now, "dddd d MMMM")
+      textFormat: Text.PlainText
       color: root.textColor
       font.pixelSize: 20
       style: Text.Outline
@@ -72,6 +74,9 @@ Item {
     Text {
       visible: root.showCaption && text !== ""
       text: root.captionLine()
+      // Immich data: with Qt's AutoText a place name beginning with a tag would
+      // be parsed as rich text, <img src="file:///..."> included.
+      textFormat: Text.PlainText
       color: root.textColor
       font.pixelSize: 18
       opacity: 0.92
