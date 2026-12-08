@@ -149,7 +149,7 @@ file's mtime is polled every 1.5s; a change is re-read and applied within a
 couple of seconds, and while the slideshow is up the new timing, blur and
 opacity take effect on the next frame.
 
-Three exceptions worth knowing:
+Four exceptions worth knowing:
 
 - Changing `source.*` (albums, people, date window, order) rebuilds the photo list,
   which walks your whole library: expect a pause of a few seconds for a curated
@@ -158,10 +158,11 @@ Three exceptions worth knowing:
 - A config with errors is reported on the shell console (`oimmich config
   errors: …`) and the **last good config keeps running** — a typo will not blank
   your screensaver.
-- Changing `server.url`, `server.api_key_file` or `cache.dir` **resets the
-  cache**: the manifest and every downloaded preview are deleted, because a
-  cache filled from one server must never be shown for another, not even after a
-  restart. The first start after upgrading does this once, since caches created
+- Changing `server.url`, `server.api_key_file`, `cache.dir` or `sizing.quality`
+  **resets the cache**: the manifest and every downloaded image are deleted,
+  because a cache filled from one server — or with previews, when the config now
+  asks for originals — must never be shown under the new setting, not even after
+  a restart. The first start after upgrading does this once, since caches created
   before this version carry no record of which server filled them.
 - **Rewriting the key file is a server change too.** The key's *contents* pick
   the account, so replacing the key in place — same path, same config — rebuilds
@@ -189,7 +190,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `display.ken_burns` | `true` | Very slow zoom while a photo is up |
 | `display.order` | `shuffle` | `sequential` keeps the order `source.mode` chose; `shuffle` randomises it |
 | `display.prefetch` | `3` | Photos downloaded ahead of the one on screen |
-| `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels; needs `asset.download`, Immich redirects fullsize to the original) |
+| `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels; needs `asset.download`, Immich redirects fullsize to the original). Changing it clears the cache once — a cached preview cannot stand in for an original |
 | `sizing.fill` | `blur` | What fills the uncovered space: `blur`, `black`, `solid` |
 | `sizing.blur_strength` | `0.8` | `0`–`1.5` |
 | `sizing.darken` | `0.12` | How much the blurred fill is dimmed, `0`–`0.9` |
@@ -292,8 +293,8 @@ Cache and key are yours to keep or delete:
 
 ## Troubleshooting
 
-| Symptom | Cause |
-| --- | --- |
+| Symptom | Cause | What to do |
+| --- | --- | --- |
 | Photo list loads, every image 403s | `asset.view` missing from the key |
 | `check` fails at the albums line | `album.read` missing, or the key is wrong |
 | `check` prints `no photos - check this UUID` for a person | that UUID matches nothing, or every photo of that person is a video | copy the UUID again from the person's page in Immich (`…/people/<uuid>`) |
