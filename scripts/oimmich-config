@@ -23,6 +23,7 @@
 #   OIMMICH_CONFIG      config.lua to edit   (~/.config/omarchy/oimmich/config.lua)
 #   OIMMICH_SHELL_JSON  shell.json to edit   (~/.config/omarchy/shell.json)
 #   OIMMICH_NO_FZF=1    always use the numbered picker (fzf is optional)
+#   OIMMICH_NO_NET=1    no update check (doctor asks GitHub once a day)
 #
 # Dependencies are the plugin's own: lua, jq, curl, plus the coreutils.
 
@@ -617,6 +618,62 @@ write_shell_timing() {
   say "  if the shell does not pick it up: omarchy restart shell"
 }
 
+# ---------------------------------------------------------------- update check
+
+# The one request this tool makes to the internet: the newest Immich release tag,
+# so `doctor` can say the server is behind. It is a plain GET to api.github.com —
+# no local data, not even the version — cached for a day, silent when it fails,
+# and off entirely with OIMMICH_NO_NET=1. The cache lives beside the photos as a
+# dotfile, which prune and the origin reset both skip.
+LATEST_TAG=""
+LATEST_STATE=""
+
+latest_immich_tag() {
+  local cache="${CACHEDIR:-}/.immich-latest" now stamp tag url
+  now=$(date +%s)
+  if [[ -n ${CACHEDIR:-} && -s $cache ]]; then
+    read -r stamp tag < "$cache" 2>/dev/null || true
+    if [[ ${stamp:-} =~ ^[0-9]+$ ]] && (( now - stamp < 86400 )) && [[ -n ${tag:-} ]]; then
+      LATEST_TAG=$tag
+      LATEST_STATE=ok
+      return 0
+    fi
+  fi
+  [[ ${OIMMICH_NO_NET:-} == 1 ]] && return 1
+  url=https://api.github.com/repos/immich-app/immich/releases/latest
+  tag=$(curl -sS --connect-timeout 3 --max-time 5 -H 'accept: application/vnd.github+json' \
+             "$url" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null) || tag=""
+  if [[ -z $tag ]]; then
+    LATEST_STATE=unknown
+    return 1
+  fi
+  if [[ -n ${CACHEDIR:-} ]]; then
+    mkdir -p -- "$CACHEDIR" 2>/dev/null || true
+    printf '%s %s\n' "$now" "$tag" > "$cache" 2>/dev/null || true
+  fi
+  LATEST_TAG=$tag
+  LATEST_STATE=ok
+  return 0
+}
+
+# True when $1 is a newer dotted version than $2. Non-numeric parts count as 0, so
+# a server answering nonsense is reported as "not newer" rather than crashing.
+version_gt() {
+  local IFS=.
+  local -a a b
+  read -r -a a <<<"$1"
+  read -r -a b <<<"$2"
+  local i x y
+  for i in 0 1 2; do
+    x=${a[i]:-0}; y=${b[i]:-0}
+    [[ $x =~ ^[0-9]+$ ]] || x=0
+    [[ $y =~ ^[0-9]+$ ]] || y=0
+    (( x > y )) && return 0
+    (( x < y )) && return 1
+  done
+  return 1
+}
+
 cmd_doctor() {
   local ok=0
 
@@ -664,6 +721,24 @@ cmd_doctor() {
     printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177' |
       sed -e 's/^server  //' -e 's/^/server   /'
     ok=1
+  fi
+
+  # Is this server behind the newest Immich release? One cached GitHub GET a day,
+  # and nothing said when it cannot be had.
+  local server_version
+  server_version=$(printf '%s\n' "$out" | sed -n 's/^version  *//p' | head -1)
+  if [[ -n $server_version ]]; then
+    if latest_immich_tag; then
+      local latest=${LATEST_TAG#v}
+      if version_gt "$latest" "$server_version"; then
+        say "release  Immich $LATEST_TAG is available; this server runs $server_version"
+        say "         https://github.com/immich-app/immich/releases"
+      else
+        say "release  up to date (newest Immich release $LATEST_TAG)"
+      fi
+    elif [[ $LATEST_STATE == unknown ]]; then
+      say "release  could not check (GitHub did not answer; OIMMICH_NO_NET=1 turns this off)"
+    fi
   fi
 
   # Plugin and stock screensaver
@@ -1093,7 +1168,8 @@ display.idle_seconds, sizing.quality, overlay.position, cache.max_gb, ...
 
 The API key is never read, printed or changed by this tool: it reports the file's
 existence, mode and size, and scripts/immich.sh uses it. Environment:
-OIMMICH_CONFIG (config.lua path), OIMMICH_SHELL_JSON (shell.json path).
+OIMMICH_CONFIG (config.lua path), OIMMICH_SHELL_JSON (shell.json path),
+OIMMICH_NO_NET=1 (no update check), OIMMICH_NO_FZF=1 (numbered picker only).
 USAGE
 }
 

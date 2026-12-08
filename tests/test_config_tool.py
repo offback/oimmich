@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -50,8 +51,8 @@ class ConfigTool(unittest.TestCase):
 
     # -- helpers ---------------------------------------------------------
 
-    def run_tool(self, *args):
-        return subprocess.run([str(TOOL), *args], env=self.env,
+    def run_tool(self, *args, env=None):
+        return subprocess.run([str(TOOL), *args], env=env or self.env,
                               capture_output=True, text=True, timeout=60)
 
     def effective(self):
@@ -210,6 +211,50 @@ class ConfigTool(unittest.TestCase):
         forced = self.run_tool("link", "--dir", str(bindir), "--force")
         self.assertEqual(forced.returncode, 0, forced.stderr)
         self.assertTrue((bindir / "oimmich-config").is_symlink())
+
+    # -- the update check -------------------------------------------------
+
+    def seed_latest(self, tag, age_seconds=0):
+        """What the tool would have cached after a successful GitHub check."""
+        cache = self.tmp / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / ".immich-latest").write_text(
+            "%d %s\n" % (int(time.time()) - age_seconds, tag))
+
+    def test_doctor_says_when_the_server_is_behind(self):
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)          # the fake answers version 3.4.0
+        self.seed_latest("v9.9.9")
+
+        proc = self.run_tool("doctor")
+        self.assertIn("v9.9.9 is available", proc.stdout)
+        self.assertIn("runs 3.4.0", proc.stdout)
+
+    def test_doctor_says_up_to_date_when_it_is(self):
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+        self.seed_latest("v1.0.0")
+
+        proc = self.run_tool("doctor")
+        self.assertIn("up to date", proc.stdout)
+        self.assertNotIn("is available", proc.stdout)
+
+    def test_no_update_check_when_it_is_switched_off(self):
+        # No cache and OIMMICH_NO_NET=1: the line is absent, and nothing was asked
+        # of GitHub to find that out.
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+
+        proc = self.run_tool("doctor", env=dict(self.env, OIMMICH_NO_NET="1"))
+        self.assertIn("server   version", proc.stdout)
+        self.assertNotIn("is available", proc.stdout)
+        self.assertNotIn("up to date", proc.stdout)
 
     def test_a_catalog_failure_is_reported_not_guessed(self):
         # A server that is not there: the tool must not write an empty list of

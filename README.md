@@ -300,6 +300,10 @@ Two things it will not do. It never asks for, prints or changes the API key —
 that file is yours and `immich.sh`'s, and `doctor` only reports its mode and
 size. And it never talks to Immich itself: the album and person lists come from
 `immich.sh albums` / `people`, through the same key file the slideshow uses.
+`doctor` also compares the server's version with the newest Immich release, which
+is the tool's only outbound request to anything but your server: a plain GET to
+`api.github.com`, cached for a day, carrying no local data, and off with
+`OIMMICH_NO_NET=1`. It says nothing when it cannot check.
 
 Writing is careful by design. The new config is validated by the plugin's own
 loader before it is written, so the tool cannot produce a config the plugin would
