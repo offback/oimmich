@@ -270,10 +270,15 @@ config. It is optional: hand-editing works exactly as before, and a config the
 tool wrote is still a plain readable file.
 
 ```bash
-ln -sf ~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config \
-  ~/.local/bin/oimmich-config
+# once per machine, from the plugin's own copy
+~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config link
 oimmich-config
 ```
+
+`omarchy plugin update` only fast-forwards the checkout — it never runs code, and
+a plugin manifest has nowhere to declare an install step — so that link is a
+one-time, per-machine thing, not something an update can deploy. `doctor` reports
+whether it exists.
 
 | Command | What it does |
 | --- | --- |
@@ -284,6 +289,7 @@ oimmich-config
 | `oimmich-config get source.albums` | print one effective value |
 | `oimmich-config timing --idle 60 --lock-after 10` | photos after 60s idle, screen locks at 660s |
 | `oimmich-config cache --clear` / `--prune` | |
+| `oimmich-config link [--dir D]` | symlink this command into `~/.local/bin` (or `D`) |
 | `oimmich-config uninstall [--purge]` | remove the plugin, restore the stock screensaver |
 
 The pickers use `fzf` when it is installed and a numbered list otherwise

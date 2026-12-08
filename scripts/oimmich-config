@@ -16,6 +16,7 @@
 #   oimmich-config set <k>=<v> [...]   write settings (backups first)
 #   oimmich-config timing --idle 150 [--lock-after 10]
 #   oimmich-config cache [--clear|--prune]
+#   oimmich-config link [--dir <dir>]  put this command on PATH (~/.local/bin)
 #   oimmich-config uninstall [--purge]
 #
 # Environment:
@@ -672,6 +673,15 @@ cmd_doctor() {
     say "plugin   NOT installed — omarchy plugin add https://github.com/offback/oimmich.git --enable"
     ok=1
   fi
+  # The command on PATH is not something an update can deploy: `omarchy plugin
+  # update` only fast-forwards the checkout.
+  local linked=""
+  linked=$(readlink -f -- "$HOME/.local/bin/oimmich-config" 2>/dev/null || true)
+  if [[ -n $linked && $linked == "$SELF" ]]; then
+    say "tool     linked    $HOME/.local/bin/oimmich-config"
+  else
+    say "tool     not linked — run 'scripts/oimmich-config link' once per machine (updates do not do it)"
+  fi
   local screensaver
   screensaver=$(jq -r '.idle.screensaver // "unset"' "$SHELL_JSON" 2>/dev/null)
   case $screensaver in
@@ -1034,6 +1044,33 @@ quit_without_saving() {
   say "bye"
 }
 
+# `omarchy plugin update` is a git fast-forward: it runs no code, and a plugin
+# manifest has nowhere to declare a post-update step. So the command on PATH is a
+# per-machine, one-time thing, and this is that step -- run from whichever copy of
+# the tool you can reach, so the link points at the plugin directory.
+cmd_link() {
+  local dir=$HOME/.local/bin target force=0
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --force) force=1; shift ;;
+      --dir) dir=${2:-}; shift 2 ;;
+      *) die "usage: oimmich-config link [--dir <dir>] [--force]" ;;
+    esac
+  done
+  [[ -n $dir ]] || die "usage: oimmich-config link [--dir <dir>] [--force]"
+  target=$dir/oimmich-config
+  mkdir -p -- "$dir" || die "cannot create $dir"
+  if [[ -e $target && ! -L $target && $force != 1 ]]; then
+    die "$target exists and is not a symlink (pass --force to replace it)"
+  fi
+  ln -sfn -- "$SELF" "$target" || die "cannot create $target"
+  say "linked $target -> $SELF"
+  case ":$PATH:" in
+    *":$dir:"*) say "  $dir is on PATH" ;;
+    *) note "  note: $dir is not on PATH — add it in your shell config" ;;
+  esac
+}
+
 # ---------------------------------------------------------------------- dispatch
 
 usage() {
@@ -1048,6 +1085,7 @@ oimmich-config — edit the oimmich screensaver's settings from a terminal.
   oimmich-config set <k>=<v> [...]   write settings (backups first)
   oimmich-config timing --idle 150 [--lock-after 10]
   oimmich-config cache [--clear|--prune]
+  oimmich-config link [--dir <dir>]  put this command on PATH (~/.local/bin)
   oimmich-config uninstall [--purge]
 
 Keys are the dotted names from the README: server.url, source.albums,
@@ -1069,6 +1107,7 @@ case ${1:-} in
   set)            shift; cmd_set "$@" ;;
   timing)         shift; cmd_timing "$@" ;;
   cache)          shift; cmd_cache "${1:-}" ;;
+  link)           shift; cmd_link "$@" ;;
   uninstall)      shift; cmd_uninstall "${1:-}" ;;
   * )             die "unknown command: $1 (try --help)" ;;
 esac

@@ -184,6 +184,33 @@ class ConfigTool(unittest.TestCase):
         self.assertTrue(any(n and "\x1b" in n for n in names),
                         "the catalog itself should keep the name as stored: %r" % names)
 
+    def test_link_puts_the_tool_on_a_path_directory(self):
+        bindir = self.tmp / "bin"
+        proc = self.run_tool("link", "--dir", str(bindir))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        target = bindir / "oimmich-config"
+        self.assertTrue(target.is_symlink(), "no symlink at %s" % target)
+        self.assertEqual(target.resolve(), TOOL.resolve())
+        # Running it again must not complain or change what it points at.
+        again = self.run_tool("link", "--dir", str(bindir))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(target.resolve(), TOOL.resolve())
+
+    def test_link_refuses_to_clobber_a_real_file_without_force(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "oimmich-config").write_text("#!/bin/sh\n")
+
+        proc = self.run_tool("link", "--dir", str(bindir))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not a symlink", proc.stderr)
+        self.assertEqual((bindir / "oimmich-config").read_text(), "#!/bin/sh\n")
+
+        forced = self.run_tool("link", "--dir", str(bindir), "--force")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertTrue((bindir / "oimmich-config").is_symlink())
+
     def test_a_catalog_failure_is_reported_not_guessed(self):
         # A server that is not there: the tool must not write an empty list of
         # albums and pretend the library has none.
