@@ -54,10 +54,23 @@ PERSON_NAMES = {
     "dddddddd-0000-4000-8000-00000000000b": "Sam",
     # Immich keeps whatever was typed, trailing space and all.
     "dddddddd-0000-4000-8000-00000000000c": "Connie ",
+    # An unnamed face cluster: no label, still selectable by UUID.
+    "dddddddd-0000-4000-8000-00000000000d": None,
 }
 # Keys whose person.read is granted. The others get Immich's 403 body, which is
 # what a name lookup has to report instead of quietly matching nobody.
 KEYS_WITH_PERSON_READ = {"KEY-A"}
+
+# Albums, with two sharing a name on purpose: Immich allows it, and a picker
+# keyed on the name would show one of them twice and hide the other.
+ALBUMS = [
+    {"id": "eeeeeeee-0000-4000-8000-000000000001", "albumName": "Camera", "assetCount": 2},
+    {"id": "eeeeeeee-0000-4000-8000-000000000002", "albumName": "Camera", "assetCount": 5},
+    {"id": "eeeeeeee-0000-4000-8000-000000000003", "albumName": "Trip 2024", "assetCount": 1},
+]
+# KEY-B is the account that cannot read albums: `check` has to say so rather
+# than report "0 albums".
+KEYS_WITH_ALBUM_READ = {"KEY-A", "KEY-C"}
 
 
 def asset_payload(assets, count=None):
@@ -159,7 +172,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"people": people, "total": len(people), "hidden": 0})
             return
         if self.path.startswith("/api/albums"):
-            self._json([])
+            if self.headers.get("x-api-key", "") not in KEYS_WITH_ALBUM_READ:
+                self._json({"message": "Missing required permission: album.read"}, 403)
+                return
+            self._json(ALBUMS)
             return
         if self.path.startswith("/api/assets/") and "/thumbnail" in self.path:
             if self.srv.fullsize_redirect and "size=fullsize" in self.path:

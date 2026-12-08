@@ -10,6 +10,8 @@
 #   immich.sh list   <config.json> [--force]  asset manifest (JSON array on stdout)
 #   immich.sh fetch  <config.json> <asset-id> one preview into the cache, prints its path
 #   immich.sh prune  <config.json>            evict oldest files over the size cap
+#   immich.sh albums <config.json>            album catalog for the config tool
+#   immich.sh people <config.json>            person catalog for the config tool
 #
 # Config comes from scripts/config-to-json.lua, already merged and validated.
 
@@ -664,10 +666,37 @@ cmd_prune() {
   note "pruned $removed file(s); cache now $(( used / 1048576 )) MB / $(( cap_bytes / 1048576 )) MB"
 }
 
+# ---------------------------------------------------------------- catalog
+
+# The two lists a person fills `source.albums` and `source.people` from. Kept
+# here, not in the config tool, so there is one place that knows how to talk to
+# Immich: the tool shells out and never sees the key.
+
+cmd_albums() {
+  local body
+  body=$(api_get /api/albums) || die "cannot list albums - album.read is missing from the key"
+  jq -e 'type == "array"' <<<"$body" >/dev/null || die "unexpected response from /api/albums"
+  # Immich happily holds two albums with one name; the id is what the config
+  # should carry, so both are listed and the count tells them apart.
+  jq -c '[ .[] | {id, name: (.albumName // ""), count: (.assetCount // 0)} ]' <<<"$body"
+}
+
+cmd_people() {
+  local body
+  body=$(api_get '/api/people?size=1000') ||
+    die "cannot list people - person.read is missing from the key (UUIDs still work without it)"
+  jq -e '((.people // .) | type) == "array"' <<<"$body" >/dev/null || die "unexpected response from /api/people"
+  # Unnamed clusters exist and are still selectable by UUID; the name is null
+  # rather than "" so a caller can tell the two apart.
+  jq -c '[ (.people // .)[] | {id, name: (.name // null), hidden: (.isHidden // false)} ]' <<<"$body"
+}
+
 case $CMD in
   check)  cmd_check ;;
   list)   cmd_list ;;
   fetch)  cmd_fetch ;;
   prune)  cmd_prune ;;
+  albums) cmd_albums ;;
+  people) cmd_people ;;
   *)      die "unknown command: $CMD" ;;
 esac
