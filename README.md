@@ -281,6 +281,10 @@ oimmich-config
 | `oimmich-config cache --clear` / `--prune` | |
 | `oimmich-config uninstall [--purge]` | remove the plugin, restore the stock screensaver |
 
+The pickers use `fzf` when it is installed and a numbered list otherwise
+(`OIMMICH_NO_FZF=1` forces the numbered one). Either way the menu shows what is
+selected by name **and** UUID — a UUID on its own tells nobody which album it is.
+
 Two things it will not do. It never asks for, prints or changes the API key —
 that file is yours and `immich.sh`'s, and `doctor` only reports its mode and
 size. And it never talks to Immich itself: the album and person lists come from

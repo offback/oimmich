@@ -21,6 +21,7 @@
 # Environment:
 #   OIMMICH_CONFIG      config.lua to edit   (~/.config/omarchy/oimmich/config.lua)
 #   OIMMICH_SHELL_JSON  shell.json to edit   (~/.config/omarchy/shell.json)
+#   OIMMICH_NO_FZF=1    always use the numbered picker (fzf is optional)
 #
 # Dependencies are the plugin's own: lua, jq, curl, plus the coreutils.
 
@@ -314,29 +315,40 @@ pick_multi() {  # $1 = albums|people, $2 = array name to fill; returns 1 if unch
     note "cannot list $kind — see 'oimmich-config doctor'"
     return 1
   fi
+  # The same list now serves the labels on the menu, so it is fetched once.
+  store_labels "$kind" "$json"
   if [[ $(jq 'length' <<<"$json") == 0 ]]; then
     say "  no $kind on this server"
     return 1
   fi
 
-  tsv=$(catalog_tsv "$kind" <<<"$json")
+  # The picker's own copy of the catalog, with what the config already selects
+  # marked so a re-pick starts from what is there.
+  local id name detail marked
+  tsv=""
+  while IFS=$'\t' read -r id name detail; do
+    marked=${detail:+$detail · }
+    if [[ -n ${out[*]:-} && " ${out[*]} " == *" $id "* ]]; then
+      marked="${marked}selected"
+    fi
+    tsv+="$id"$'\t'"$name"$'\t'"$marked"$'\n'
+  done < <(catalog_tsv "$kind" <<<"$json")
 
-  if command -v fzf >/dev/null 2>&1; then
+  if [[ ${OIMMICH_NO_FZF:-} != 1 ]] && command -v fzf >/dev/null 2>&1; then
     say "  search: type to filter, Tab to select several, Enter to accept, Esc to cancel"
-    selection=$(printf '%s\n' "$tsv" | fzf -m --delimiter=$'\t' --with-nth=2,3 \
+    selection=$(printf '%s' "$tsv" | fzf -m --delimiter=$'\t' --with-nth=2,3 \
                   --prompt="$kind> " --height=60% --border 2>/dev/null) || return 1
     out=()
     while IFS=$'\t' read -r id _; do [[ -n $id ]] && out+=("$id"); done <<<"$selection"
     return 0
   fi
 
-  # No fzf: a numbered list. Still searchable by eye; spaces or commas separate
-  # several picks.
-  local i=0 line id name detail
+  # No fzf: a numbered list, searched by eye; spaces or commas separate several.
+  local i=0 line
   say ""
   while IFS=$'\t' read -r id name detail; do
     i=$((i + 1))
-    printf '  %3d) %s%s\n' "$i" "$name" "${detail:+  ($detail)}"
+    printf '  %3d) %-28s %s%s\n' "$i" "$name" "$id" "${detail:+  · $detail}"
   done <<<"$tsv"
   say ""
   say "  numbers separated by spaces, 'all', 'none', or empty to cancel"
@@ -674,6 +686,78 @@ write_shell_timing_reset() {
 DIRTY=0
 STAGE=""
 
+# The config holds ids (UUIDs, or names for the old-style configs). An id on its
+# own tells nobody which album it is, so the menu resolves them through the same
+# catalog the picker uses and shows both. The lists are fetched at most once per
+# run, and a server that is not reachable costs a note rather than the menu.
+declare -A ALBUM_LABEL=() PERSON_LABEL=()
+CATALOG_ALBUMS_JSON=""
+CATALOG_PEOPLE_JSON=""
+
+store_labels() {  # $1 = albums|people, $2 = catalog JSON
+  local kind=$1 json=$2 id name
+  case $kind in
+    albums)
+      CATALOG_ALBUMS_JSON=$json
+      # An entry with no name is still an entry: "(no name)" rather than "",
+      # because an empty label reads as "not in the list" further down.
+      while IFS=$'\t' read -r id name; do ALBUM_LABEL[$id]=${name:-'(no name)'}; done \
+        < <(jq -r '.[] | [.id, (.name // "")] | @tsv' <<<"$json") ;;
+    people)
+      CATALOG_PEOPLE_JSON=$json
+      while IFS=$'\t' read -r id name; do PERSON_LABEL[$id]=${name:-'(unnamed)'}; done \
+        < <(jq -r '.[] | [.id, (if .name == null then "" else .name end)] | @tsv' <<<"$json") ;;
+  esac
+}
+
+labels_load() {  # $1 = albums|people; 0 when the catalog is available now
+  local kind=$1 json
+  case $kind in
+    albums) [[ -n $CATALOG_ALBUMS_JSON ]] && return 0 ;;
+    people) [[ -n $CATALOG_PEOPLE_JSON ]] && return 0 ;;
+  esac
+  json=$(catalog_json "$kind") || return 1
+  store_labels "$kind" "$json"
+  return 0
+}
+
+ref_label() {  # $1 = albums|people, $2 = what the config holds
+  local kind=$1 ref=$2 name="" loaded=0
+  if [[ $ref =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    case $kind in
+      albums) name=${ALBUM_LABEL[$ref]:-}; [[ -n $CATALOG_ALBUMS_JSON ]] && loaded=1 ;;
+      people) name=${PERSON_LABEL[$ref]:-}; [[ -n $CATALOG_PEOPLE_JSON ]] && loaded=1 ;;
+    esac
+    if [[ -n $name ]]; then
+      printf '%-28s %s' "$name" "$ref"
+    elif (( loaded )); then
+      # The list was readable and this id is not in it: renamed, deleted, or from
+      # another account.
+      printf '%s  (not in this account any more)' "$ref"
+    else
+      printf '%s' "$ref"
+    fi
+  else
+    # A name rather than an id: the config accepts those too, and there is no id
+    # to show until the picker is used.
+    printf '%-28s (by name)' "$ref"
+  fi
+}
+
+print_refs() {  # $1 = albums|people, $2 = array name, $3 = heading
+  local kind=$1 heading=$3
+  local -n refs=$2
+  say "  $heading:"
+  if (( ${#refs[@]} == 0 )); then
+    say "    (none)"
+    return 0
+  fi
+  local ref
+  for ref in "${refs[@]}"; do
+    say "    $(ref_label "$kind" "$ref")"
+  done
+}
+
 summary() {
   local albums=${#ALBUMS[@]} people=${#PEOPLE[@]}
   printf 'photos:  %s albums, %s people %s\n' \
@@ -682,11 +766,23 @@ summary() {
 }
 
 menu_photos() {
+  local names_failed=0
   while :; do
     say ""
     summary
-    say "  albums:  ${ALBUMS[*]:-(none)}"
-    say "  people:  ${PEOPLE[*]:-(none)}"
+    # Resolve labels lazily, once. Offline, the menu still works: the ids are
+    # shown as they are, with a note saying why they are bare.
+    if (( ! names_failed )); then
+      local resolved=1
+      labels_load albums || resolved=0
+      labels_load people || resolved=0
+      (( resolved )) || {
+        names_failed=1
+        say "  (names unavailable — showing ids; 'oimmich-config doctor' says why)"
+      }
+    fi
+    print_refs albums ALBUMS "albums"
+    print_refs people PEOPLE "people"
     say "  mode:    $MODE (visible only with display.order = sequential)"
     say "  stills:  $STILLS    dates: ${FROM:-any} .. ${TO:-any}"
     say ""

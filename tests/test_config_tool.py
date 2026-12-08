@@ -173,6 +173,56 @@ class ConfigTool(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout.strip(), "")
 
+    # -- the menu ---------------------------------------------------------
+
+    def test_the_photos_menu_shows_names_next_to_the_ids(self):
+        # A UUID on its own tells nobody which person it is, and the menu is where
+        # the choice is reviewed.
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+        self.assertEqual(self.run_tool("set", "source.albums=%s" % CAMERA_2,
+                                       "source.people=%s" % HAYLIE).returncode, 0)
+
+        env = dict(self.env, OIMMICH_NO_FZF="1")
+        proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
+                              text=True, input="1\nb\n", timeout=60)
+        out = proc.stdout
+        self.assertIn("Haylie", out)
+        self.assertIn(HAYLIE, out)
+        self.assertIn("Camera", out)
+        self.assertIn(CAMERA_2, out)
+
+    def test_the_numbered_picker_lists_name_and_id_and_accepts_a_number(self):
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+
+        env = dict(self.env, OIMMICH_NO_FZF="1")
+        # photos -> choose albums -> take the first one -> back out
+        proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
+                              text=True, input="1\n1\n1\nb\n", timeout=60)
+        self.assertIn("Camera", proc.stdout)
+        self.assertIn(CAMERA_1, proc.stdout)
+        self.assertEqual(json.loads(self.run_tool("get", "source.albums").stdout), [CAMERA_1])
+
+    def test_an_id_that_is_no_longer_on_the_server_is_flagged(self):
+        # Renamed, deleted, or another account: say so instead of showing a bare
+        # UUID as if it were fine.
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+        self.assertEqual(self.run_tool(
+            "set", "source.people=dddddddd-0000-4000-8000-0000000000ff").returncode, 0)
+
+        env = dict(self.env, OIMMICH_NO_FZF="1")
+        proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
+                              text=True, input="1\nb\n", timeout=60)
+        self.assertIn("not in this account any more", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
