@@ -129,6 +129,45 @@ cleartext_host() {
   printf '%s' "$host"
 }
 
+# A URL typed by hand, with the scheme filled in rather than demanded. The point
+# is that the first thing a new user does -- type their server's address -- is one
+# field, not an error message about schemes: a bare host is https, while anything
+# carrying a port, localhost or a bare IP is http, because that is what a
+# self-hosted Immich on the LAN actually answers.
+normalise_url() {
+  local v
+  v=$(trim "$1")
+  [[ -n $v ]] || return 1
+  if [[ $v != *://* ]]; then
+    case $v in
+      localhost*|127.*|\[::1\]*|[0-9]*.[0-9]*.[0-9]*.[0-9]:*|*:[0-9]*)
+        v=http://$v ;;
+      *) v=https://$v ;;
+    esac
+  fi
+  printf '%s' "$v"
+}
+
+# What the key file looks like from outside: mode and size, never the key. The
+# same words `doctor` uses, because this is the same fact shown twice.
+key_summary() {
+  local f=${1:-} mode bytes
+  [[ -n $f ]] || { printf 'no path set'; return 0; }
+  if [[ -r $f ]]; then
+    mode=$(stat -c %a -- "$f" 2>/dev/null)
+    bytes=$(stat -c %s -- "$f" 2>/dev/null)
+    if [[ ${mode:-} == 600 ]]; then
+      printf 'readable, mode 600, %s bytes' "${bytes:-0}"
+    else
+      printf 'readable, mode %s (should be 600), %s bytes' "${mode:-?}" "${bytes:-0}"
+    fi
+  elif [[ -e $f ]]; then
+    printf 'exists but is not readable'
+  else
+    printf 'MISSING (see README step 2)'
+  fi
+}
+
 # Load the user's config through the same loader the plugin uses, so the tool and
 # the slideshow can never disagree about what is set. A missing file is not an
 # error: that is a fresh install, and the defaults are the starting point.
@@ -485,7 +524,8 @@ apply_setting() {
   local key=$1 value=$2
   case $key in
     server.url)
-      [[ $value =~ ^https?:// ]] || { note "server.url must start with http:// or https://"; return 1; }
+      value=$(normalise_url "$value") || { note "server.url needs an address"; return 1; }
+      [[ $value =~ ^https?:// ]] || { note "server.url must be http:// or https://"; return 1; }
       URL=${value%/} ;;
     server.api_key_file)
       [[ -n $value ]] || { note "server.api_key_file cannot be empty"; return 1; }
@@ -1041,6 +1081,7 @@ edit_setting() {  # $1 key, $2 hint
     # value rather than the one this session started with.
     staged=$(staged_path)
     MERGED=$(lua "$LOADER" "$staged")
+    assign_vars
     say "  set"
   fi
 }
@@ -1132,6 +1173,62 @@ menu_cache() {
   done
 }
 
+edit_server_url() {
+  local value staged clear
+  # The scheme is optional here: this is the field a new install starts with, and
+  # "im.gearcc.com" or "192.168.10.21:2283" are what people actually type.
+  printf '  server url (now %s)\n  host, or host:port, or a full http(s):// url: ' "$URL"
+  read -r value || return
+  [[ -z $value ]] && return
+  if apply_setting server.url "$value"; then
+    staged=$(staged_path); MERGED=$(lua "$LOADER" "$staged"); assign_vars
+    say "  url set to $URL"
+    clear=$(cleartext_host "$URL")
+    [[ -z $clear ]] ||
+      note "note: http, so the api key will travel to $clear unencrypted — use https if the server has a certificate"
+  fi
+}
+
+# The same check `doctor` runs, on the settings as they stand in the menu (not as
+# they were last saved), so a url can be tried before it is written.
+test_connection() {
+  local staged out rc
+  staged=$(staged_path)
+  say "  asking $URL ..."
+  if out=$("$IMMICH" check "$staged" 2>&1); then rc=0; else rc=$?; fi
+  doctor_server_block "$(printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177')"
+  if (( rc == 0 )); then
+    say "  the connection works: this url and key file are the right pair"
+  else
+    note "  that did not pass — the lines above say why (key, url, or the server's answer)"
+  fi
+}
+
+menu_server() {
+  local choice clear
+  while :; do
+    say ""
+    clear=$(cleartext_host "$URL")
+    say "  url         $URL${clear:+   <- http: the key goes out unencrypted to $clear}"
+    say "  key file    $KEYFILE"
+    say "              $(key_summary "$KEYFILE")"
+    say "  verify tls  $VERIFY$([[ $VERIFY == false ]] && echo '   <- certificate not checked')"
+    say ""
+    say "  1) server url        2) key file path"
+    say "  3) verify tls        4) test the connection"
+    say "  b) back"
+    printf '  > '
+    read -r choice || return
+    case $choice in
+      1) edit_server_url ;;&
+      2) edit_setting server.api_key_file "path to the api key file" ;;&
+      3) edit_setting server.verify_tls "true|false (false only for a self-signed cert)" ;;&
+      4) test_connection ;;
+      b|B|"") return ;;
+    esac
+  done
+}
+
 menu_timing_lock() {
   say ""
   say "  The slideshow starts after display.idle_seconds of inactivity (now ${IDLE}s)."
@@ -1156,30 +1253,39 @@ menu_timing_lock() {
 
 main_menu() {
   local choice
+  # A fresh install has one thing to get right before any of the rest matters, and
+  # nothing on the old menu could set it: the address of the server.
+  if (( FRESH )); then
+    say ""
+    say "no config yet — start with your Immich server's address."
+    menu_server
+  fi
   while :; do
     say ""
     say "oimmich-config — $URL"
     say "  $([[ $FRESH == 1 ]] && echo 'no config yet — this will create one' || echo "$CONFIG")"
     summary
     say ""
-    say "  1) photos (albums, people, dates)"
-    say "  2) timing (idle, per photo, order)"
-    say "  3) look (quality, fill, blur)"
-    say "  4) overlay (clock, date, caption)"
-    say "  5) cache"
-    say "  6) idle + lock screen"
-    say "  7) check everything (doctor)"
+    say "  1) server (url, key file, tls)"
+    say "  2) photos (albums, people, dates)"
+    say "  3) timing (idle, per photo, order)"
+    say "  4) look (quality, fill, blur)"
+    say "  5) overlay (clock, date, caption)"
+    say "  6) cache"
+    say "  7) idle + lock screen"
+    say "  8) check everything (doctor)"
     say "  s) save    q) quit    x) uninstall"
     printf '  > '
     read -r choice || choice=s
     case $choice in
-      1) menu_photos ;;
-      2) menu_timing ;;
-      3) menu_look ;;
-      4) menu_overlay ;;
-      5) menu_cache ;;
-      6) menu_timing_lock ;;
-      7) cmd_doctor ;;
+      1) menu_server ;;
+      2) menu_photos ;;
+      3) menu_timing ;;
+      4) menu_look ;;
+      5) menu_overlay ;;
+      6) menu_cache ;;
+      7) menu_timing_lock ;;
+      8) cmd_doctor ;;
       s|S) save_or_quit && return ;;
       q|Q) quit_without_saving; return ;;
       x|X) cmd_uninstall; return ;;

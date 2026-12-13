@@ -282,7 +282,7 @@ whether it exists.
 
 | Command | What it does |
 | --- | --- |
-| `oimmich-config` | the menu: photos, timing, look, overlay, cache, idle + lock |
+| `oimmich-config` | the menu: server, photos, timing, look, overlay, cache, idle + lock |
 | `oimmich-config doctor` | config, key file (mode and size), server and permissions, plugin, stock screensaver, cache — in one page |
 | `oimmich-config albums` / `people` | the list the pickers use; `--json` for scripts |
 | `oimmich-config set display.idle_seconds=60 source.mode=newest` | write settings without the menu |
@@ -291,6 +291,16 @@ whether it exists.
 | `oimmich-config cache --clear` / `--prune` | |
 | `oimmich-config link [--dir D]` | symlink this command into `~/.local/bin` (or `D`) |
 | `oimmich-config uninstall [--purge]` | remove the plugin, restore the stock screensaver |
+
+The menu opens on **server** — url, key file, `verify_tls` — because that is the
+one setting with no sensible default and nothing else works without it: on a
+fresh install the tool asks for the address before it shows anything else, and
+`set server.url=…` does the same from a shell. The scheme is optional, so
+`im.gearcc.com` becomes `https://im.gearcc.com` and `192.168.10.21:2283` becomes
+`http://192.168.10.21:2283` — a bare host is https, a host with a port,
+`localhost`, or a bare IP is http, because that is what a self-hosted server on a
+LAN answers. `4) test the connection` runs the same check as `doctor` against the
+settings as they stand in the menu, so a url can be tried before it is written.
 
 The pickers use `fzf` when it is installed and a numbered list otherwise
 (`OIMMICH_NO_FZF=1` forces the numbered one). Either way the menu shows what is

@@ -361,7 +361,7 @@ class ConfigTool(unittest.TestCase):
 
         env = dict(self.env, OIMMICH_NO_FZF="1")
         proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
-                              text=True, input="1\nb\n", timeout=60)
+                              text=True, input="2\nb\n", timeout=60)
         out = proc.stdout
         self.assertIn("Haylie", out)
         self.assertIn(HAYLIE, out)
@@ -377,7 +377,7 @@ class ConfigTool(unittest.TestCase):
         env = dict(self.env, OIMMICH_NO_FZF="1")
         # photos -> choose albums -> take the first one -> back out
         proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
-                              text=True, input="1\n1\n1\nb\n", timeout=60)
+                              text=True, input="2\n1\n1\nb\n", timeout=60)
         self.assertIn("Camera", proc.stdout)
         self.assertIn(CAMERA_1, proc.stdout)
         self.assertEqual(json.loads(self.run_tool("get", "source.albums").stdout), [CAMERA_1])
@@ -394,8 +394,69 @@ class ConfigTool(unittest.TestCase):
 
         env = dict(self.env, OIMMICH_NO_FZF="1")
         proc = subprocess.run([str(TOOL)], env=env, capture_output=True,
-                              text=True, input="1\nb\n", timeout=60)
+                              text=True, input="2\nb\n", timeout=60)
         self.assertIn("not in this account any more", proc.stdout)
+
+
+    # -- the server section of the menu -----------------------------------
+
+    def test_set_server_url_fills_in_https_for_a_bare_host(self):
+        # What people type: the host, not a scheme. A bare name is https.
+        self.assertEqual(self.run_tool("set", "server.url=im.gearcc.com").returncode, 0)
+        self.assertEqual(self.run_tool("get", "server.url").stdout.strip(),
+                         "https://im.gearcc.com")
+
+    def test_set_server_url_puts_a_lan_host_and_port_on_http(self):
+        # A self-hosted server on the LAN has no certificate: https there is a dead
+        # end, so a host:port is taken as http.
+        self.assertEqual(self.run_tool("set", "server.url=192.168.10.21:2283").returncode, 0)
+        self.assertEqual(self.run_tool("get", "server.url").stdout.strip(),
+                         "http://192.168.10.21:2283")
+
+    def test_a_url_with_a_scheme_is_left_alone(self):
+        self.assertEqual(self.run_tool(
+            "set", "server.url=https://im.gearcc.com/immich/").returncode, 0)
+        self.assertEqual(self.run_tool("get", "server.url").stdout.strip(),
+                         "https://im.gearcc.com/immich")
+
+    def test_the_server_menu_shows_the_key_file_without_showing_the_key(self):
+        self.assertEqual(self.run_tool("set", "server.url=https://im.gearcc.com").returncode, 0)
+        proc = subprocess.run([str(TOOL)], env=dict(self.env, OIMMICH_NO_FZF="1"),
+                              capture_output=True, text=True, input="1\nb\nq\n", timeout=60)
+        self.assertIn("mode 600", proc.stdout)
+        self.assertIn("6 bytes", proc.stdout)
+        self.assertNotIn("KEY-A", proc.stdout)
+        self.assertNotIn("KEY-A", proc.stderr)
+
+    def test_a_fresh_install_opens_the_server_section_first(self):
+        # Nothing on the old menu could set the url, and it is the one setting
+        # without which nothing else means anything: ask for it first.
+        self.assertFalse(self.config.exists())
+        proc = subprocess.run([str(TOOL)], env=dict(self.env, OIMMICH_NO_FZF="1"),
+                              capture_output=True, text=True,
+                              input="1\nim.gearcc.com\nb\ns\n", timeout=60)
+        self.assertIn("your Immich server's address", proc.stdout)
+        self.assertIn("url set to https://im.gearcc.com", proc.stdout)
+        self.assertEqual(json.loads(self.read_effective())["config"]["server"]["url"],
+                         "https://im.gearcc.com")
+
+    def test_the_server_menu_tests_the_connection_before_anything_is_saved(self):
+        server, port = fake_immich.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.serve(port)
+        before = self.config.read_text()
+
+        proc = subprocess.run([str(TOOL)], env=dict(self.env, OIMMICH_NO_FZF="1",
+                                                    OIMMICH_NO_NET="1"),
+                              capture_output=True, text=True, input="1\n4\nb\nq\n", timeout=60)
+        self.assertIn("the connection works", proc.stdout)
+        self.assertEqual(self.config.read_text(), before, "q must not write the config")
+
+    def read_effective(self):
+        proc = subprocess.run(["lua", str(LOADER), str(self.config)],
+                              capture_output=True, text=True, timeout=60)
+        return proc.stdout
 
 
 if __name__ == "__main__":
