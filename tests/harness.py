@@ -103,6 +103,7 @@ def run_case(key="KEY-A", swap_to=None, swap_at=None, slow=0.0, touch_at=None,
         cache.mkdir()
         key_file = tmp / "key"
         key_file.write_text(key + "\n")
+        key_file.chmod(0o600)
         config = tmp / "config.lua"
         config.write_text(CONFIG.format(port=port, key=key_file, cache=cache,
                                         prefetch=prefetch))

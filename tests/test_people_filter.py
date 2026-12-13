@@ -66,6 +66,7 @@ class PeopleFilter(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         key_file = tmp / "key"
         key_file.write_text(key + "\n")
+        key_file.chmod(0o600)
         (tmp / "cache").mkdir()
 
         extra = "" if people is NOT_SET else ", people = " + lua(people)

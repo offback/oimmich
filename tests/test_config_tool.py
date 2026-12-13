@@ -440,6 +440,18 @@ class ConfigTool(unittest.TestCase):
         self.assertEqual(json.loads(self.read_effective())["config"]["server"]["url"],
                          "https://im.gearcc.com")
 
+    def test_server_url_choice_does_not_prompt_for_other_settings_or_connect(self):
+        self.assertEqual(self.run_tool("set", "server.url=https://old.example.com").returncode, 0)
+        proc = subprocess.run([str(TOOL)], env=dict(self.env, OIMMICH_NO_FZF="1"),
+                              capture_output=True, text=True,
+                              input="1\n1\nnew.example.com\nb\nq\ny\n", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("url set to https://new.example.com", proc.stdout)
+        self.assertNotIn("path to the api key file", proc.stdout)
+        self.assertNotIn("asking https://new.example.com", proc.stdout)
+        self.assertEqual(self.run_tool("get", "server.url").stdout.strip(),
+                         "https://new.example.com")
+
     def test_the_server_menu_tests_the_connection_before_anything_is_saved(self):
         server, port = fake_immich.start()
         self.addCleanup(server.server_close)

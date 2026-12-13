@@ -86,7 +86,9 @@ PEOPLE=$(jq -c '.config.source.people // []' <<<"$SNAP")
 # Same reasoning: a bare string here would otherwise be read as "everyone".
 jq -e 'type == "array"' <<<"$PEOPLE" >/dev/null || die "config source.people must be a list"
 
-[[ -r $KEY_FILE ]] || die "API key file not readable: $KEY_FILE (see README: create it 0600)"
+[[ -f $KEY_FILE && -r $KEY_FILE ]] || die "API key file not readable: $KEY_FILE (see README: create it 0600)"
+KEY_MODE=$(stat -Lc %a -- "$KEY_FILE") || die "cannot inspect API key file permissions: $KEY_FILE"
+[[ $KEY_MODE == 600 ]] || die "API key file permissions are $KEY_MODE, expected 600: chmod 600 -- '$KEY_FILE'"
 KEY=$(tr -d '[:space:]' < "$KEY_FILE")
 [[ -n $KEY ]] || die "API key file is empty: $KEY_FILE"
 
@@ -188,7 +190,7 @@ DL_CODE="" DL_RC=0 DL_CTYPE="" DL_CLEN=""
 
 download_asset() {
   local id=$1 out=$2
-  local hdr target code rc loc next base hops=0
+  local hdr target code rc loc next hops=0
   hdr=$(mktemp)
   target="$URL/api/assets/$id/thumbnail?size=$QUALITY"
   while :; do
@@ -198,22 +200,37 @@ download_asset() {
     # Only redirects are worth following; 404 and curl failures are answers.
     [[ $rc == 0 && $code == 30[1278] ]] || break
     loc=$(awk 'BEGIN{IGNORECASE=1} /^location:/ { sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit }' "$hdr")
-    if [[ $loc == http://* || $loc == https://* ]]; then
-      if [[ $loc == "$URL/"* ]]; then
-        next=$loc
-      else
-        rm -f "$out" "$hdr"
-        die "refusing to follow the download redirect for $id to another host (${loc%%\?*}): the api key must not leave $URL"
-      fi
-    elif [[ $loc == /* ]]; then
-      next="$URL$loc"
-    elif [[ -n $loc ]]; then
-      # Relative to the requested path: /api/assets/<id>/thumbnail -> .../original
-      base=${target%%\?*}
-      next="${base%/*}/$loc"
-    else
+    if [[ -z $loc ]]; then
       rm -f "$out" "$hdr"
       die "download redirect for $id carries no Location"
+    fi
+    # Resolve before comparing: textual prefixes miss //host, userinfo and
+    # dot-segment traversal. A root-relative path starts at the origin, not at
+    # server.url's configured path. Never hand curl an unverified Location.
+    if ! next=$(python3 - "$URL" "$target" "$loc" <<'PY'
+import sys
+from urllib.parse import urljoin, urlsplit
+
+configured, current, location = sys.argv[1:]
+try:
+    origin = urlsplit(configured)
+    resolved = urljoin(current, location)
+    destination = urlsplit(resolved)
+    safe = (destination.scheme == origin.scheme
+            and destination.hostname == origin.hostname
+            and destination.port == origin.port
+            and destination.username is None and destination.password is None
+            and origin.username is None and origin.password is None
+            and destination.scheme in ('http', 'https'))
+except ValueError:
+    safe = False
+if not safe:
+    sys.exit(1)
+print(resolved)
+PY
+    ); then
+      rm -f "$out" "$hdr"
+      die "refusing to follow the download redirect for $id to another host (${loc%%\?*}): the api key must not leave $URL"
     fi
     hops=$((hops + 1))
     if (( hops > 3 )); then

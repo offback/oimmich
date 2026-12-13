@@ -1220,9 +1220,9 @@ menu_server() {
     printf '  > '
     read -r choice || return
     case $choice in
-      1) edit_server_url ;;&
-      2) edit_setting server.api_key_file "path to the api key file" ;;&
-      3) edit_setting server.verify_tls "true|false (false only for a self-signed cert)" ;;&
+      1) edit_server_url ;;
+      2) edit_setting server.api_key_file "path to the api key file" ;;
+      3) edit_setting server.verify_tls "true|false (false only for a self-signed cert)" ;;
       4) test_connection ;;
       b|B|"") return ;;
     esac

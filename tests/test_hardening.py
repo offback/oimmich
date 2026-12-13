@@ -63,6 +63,18 @@ class Hardening(unittest.TestCase):
             '  cache = { dir = "%s" },\n'
             '}\n' % (port, self.key, self.cache))
 
+    def test_insecure_key_permissions_fail_before_network_access(self):
+        self.serve(9)
+        for mode in (0o644, 0o640, 0o666):
+            with self.subTest(mode=oct(mode)):
+                self.key.chmod(mode)
+                proc = subprocess.run(["bash", str(SCRIPT), "list", str(self.config)],
+                                      env=self.env, capture_output=True, text=True, timeout=15)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("API key file permissions", proc.stderr)
+                self.assertIn("chmod 600", proc.stderr)
+                self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), mode)
+
     # -- 1: no key in any command line ------------------------------------
 
     def test_the_api_key_never_appears_in_a_process_command_line(self):

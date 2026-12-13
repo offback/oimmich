@@ -48,6 +48,7 @@ Item {
   property var queue: []
   property var paths: ({})          // asset id -> cached file path
   property var pending: []          // asset ids waiting to be downloaded
+  property int fetchGeneration: 0   // invalidates downloads started before a library reset
   property string wanted: ""        // id the UI is waiting for
   property string current: ""       // file path on screen right now
   property string currentId: ""     // asset id of the file on screen
@@ -156,6 +157,7 @@ Item {
   // server is unreachable, indefinitely. scripts/immich.sh resets its own cache
   // for the same reason; this is the in-memory half.
   function resetLibraryState(reason) {
+    fetchGeneration += 1
     if (shown) stop("library-changed")
     manifest = []
     queue = []
@@ -322,6 +324,7 @@ Item {
     if (fetchProc.running || pending.length === 0) return
     var id = pending.shift()
     fetchProc.assetId = id
+    fetchProc.generation = fetchGeneration
     fetchProc.running = true
   }
 
@@ -485,6 +488,7 @@ Item {
   Process {
     id: fetchProc
     property string assetId: ""
+    property int generation: 0
     command: ["bash", root.pluginDir + "scripts/immich.sh", "fetch", root.configPath, assetId]
     stderr: StdioCollector {
       waitForEnd: true
@@ -497,6 +501,10 @@ Item {
     property string fetchedPath: ""
 
     onExited: function (code) {
+      if (fetchProc.generation !== root.fetchGeneration) {
+        root.pump()
+        return
+      }
       var lines = String(fetchOut.text || "").split(/\r?\n/).map(function (l) { return l.trim() })
       var path = lines.length > 0 ? lines[0] : ""
 
@@ -597,7 +605,7 @@ Item {
     repeat: true
     running: true
     // FileView is the documented way to watch, but the Lua config is read by a
-    // child process anyway; polling its mtime is one stat every 1.5s.
+    // child process anyway; polling its nanosecond mtime is one stat every 1.5s.
     property string stamp: ""
     property string keyStamp: ""
     onTriggered: {
@@ -612,7 +620,7 @@ Item {
     // for byte identical, so without this the slideshow would keep showing the
     // previous account until the hourly refresh came round.
     command: ["bash", "-c",
-      "for f in \"$1\" \"$2\"; do stat -Lc '%Y:%s' -- \"$f\" 2>/dev/null || echo missing; done",
+      "for f in \"$1\" \"$2\"; do stat -Lc '%y:%s' -- \"$f\" 2>/dev/null || echo missing; done",
       "_", root.configPath, root.keyPath]
     stdout: StdioCollector {
       waitForEnd: true

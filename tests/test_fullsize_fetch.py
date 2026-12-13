@@ -48,6 +48,7 @@ class FullsizeFetch(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         key_file = tmp / "key"
         key_file.write_text("KEY-A\n")
+        key_file.chmod(0o600)
         cache = tmp / "cache"
         cache.mkdir()
         config = tmp / "config.lua"
@@ -115,6 +116,41 @@ class FullsizeFetch(unittest.TestCase):
         self.assertEqual(images, [], "nothing may be cached from a refused redirect")
         self.assertEqual(other.requests_seen, [],
                          "the api key must never be sent to the redirect target")
+
+    def test_credentials_in_redirect_authority_are_refused(self):
+        other, other_port = fake_immich.start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        rc, _, err, images = self.run_fetch(
+            quality="fullsize",
+            redirect="http://127.0.0.1:%d@127.0.0.1:%d/steal-key" % (self.port, other_port))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("another host", err)
+        self.assertEqual(images, [])
+        self.assertEqual(other.requests_seen, [])
+
+    def test_dot_segments_cannot_escape_the_configured_origin(self):
+        other, other_port = fake_immich.start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        rc, _, err, images = self.run_fetch(
+            quality="fullsize",
+            redirect="http://127.0.0.1:%d/../steal-key" % other_port)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("another host", err)
+        self.assertEqual(images, [])
+        self.assertEqual(other.requests_seen, [])
+
+    def test_scheme_relative_redirect_is_refused(self):
+        other, other_port = fake_immich.start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        rc, _, err, images = self.run_fetch(
+            quality="fullsize", redirect="//127.0.0.1:%d/steal-key" % other_port)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("another host", err)
+        self.assertEqual(images, [])
+        self.assertEqual(other.requests_seen, [])
 
     def test_a_redirect_loop_is_bounded(self):
         rc, out, err, images = self.run_fetch(quality="fullsize",

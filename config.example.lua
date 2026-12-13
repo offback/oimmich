@@ -6,7 +6,8 @@ return {
   server = {
     url = "https://immich.example.com",
     -- The API key lives in its own 0600 file, never in this repo.
-    -- Create it: Immich > Account Settings > API Keys > New (asset.read, album.read)
+    -- Create it: Immich > Account Settings > API Keys > New
+    -- Required: asset.read, asset.view, album.read; see README for optional scopes.
     api_key_file = "~/.config/omarchy/oimmich/api-key",
     verify_tls = true,
   },

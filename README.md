@@ -55,7 +55,43 @@ included. That is deliberate — it is your own file in your own home, and it
 lets a config compute values — but a config copied from the internet is a
 program, not a document.
 
-## Install
+## Quick start
+
+1. Add the plugin:
+
+```bash
+omarchy plugin add https://github.com/offback/oimmich.git --enable
+```
+
+2. Create an Immich API key with `asset.read`, `asset.view`, and `album.read`
+   permissions (see [optional permissions](#manual-setup-and-api-key-permissions)).
+   Store it in a private file, not in `config.lua`:
+
+```bash
+install -d -m 700 ~/.config/omarchy/oimmich
+install -m 600 /dev/null ~/.config/omarchy/oimmich/api-key
+omarchy-launch-editor ~/.config/omarchy/oimmich/api-key
+```
+
+3. Run the setup menu from the installed plugin. Enter your Immich server's URL
+   in the server section, then use **7) idle + lock screen** to set when photos
+   start and when the session locks. The tool saves a backup before editing
+   `shell.json` and disables the stock screensaver:
+
+```bash
+~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config
+```
+
+4. Run the diagnostics, then wait for the idle timeout:
+
+```bash
+~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config doctor
+```
+
+The tool never asks for or displays the key itself. Prefer to edit the files by
+hand? Follow the manual setup below instead; neither route requires a daemon.
+
+## Manual setup and API key permissions
 
 **1. Add the plugin**
 
@@ -89,6 +125,9 @@ omarchy-launch-editor ~/.config/omarchy/oimmich/api-key
 ```
 
 Paste the key, save, done. (`read -rsp` works too if you prefer the terminal.)
+The plugin refuses to use a key file whose permissions are not `0600`; if your
+editor replaces the file and changes its mode, run
+`chmod 600 ~/.config/omarchy/oimmich/api-key` before starting the slideshow.
 
 **3. Turn off the stock screensaver**
 

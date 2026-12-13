@@ -51,6 +51,7 @@ class Catalog(unittest.TestCase):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="oimmich-catalog-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         (tmp / "key").write_text(key + "\n")
+        (tmp / "key").chmod(0o600)
         (tmp / "cache").mkdir()
         config = tmp / "config.lua"
         config.write_text(CONFIG.format(port=self.port, key=tmp / "key",
