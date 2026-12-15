@@ -43,8 +43,12 @@ Item {
 
   property var cfg: null
   property var meta: ({})
-  property var manifest: []
-  readonly property var manifestList: Array.isArray(manifest) ? manifest : []
+  // Never name this `manifest`: the shell assigns the plugin's own manifest.json
+  // to any plugin item that has a `manifest` property every time it rescans
+  // (shell.qml _syncServices), which would overwrite the photo list with an
+  // object and leave start() believing the library was never fetched.
+  property var photos: []
+  readonly property var manifestList: Array.isArray(photos) ? photos : []
   property var queue: []
   property var paths: ({})          // asset id -> cached file path
   property var pending: []          // asset ids waiting to be downloaded
@@ -54,6 +58,8 @@ Item {
   property string currentId: ""     // asset id of the file on screen
   property var captions: ({})       // asset id -> { date, place }
   property bool shown: false
+  // An idle run-up asked for the photos while the list was still being fetched.
+  property bool startPending: false
   property bool sessionLocked: false
   // True once the overlay has been up long enough that input is real input: a
   // layer surface gets a synthetic hover/focus when it maps.
@@ -130,7 +136,11 @@ Item {
       return
     }
     if (manifestList.length === 0) {
+      // The first idle of a session can beat the manifest fetch. Remember the
+      // request: the list landing a second later puts the photos up, instead of
+      // this whole idle cycle passing with nothing on screen.
       logEvent("start-skipped: no-manifest")
+      startPending = true
       refreshManifest()
       return
     }
@@ -140,6 +150,22 @@ Item {
     logEvent("shown")
     showNext()
     lockPollTimer.start()
+  }
+
+  // Arm the run-up from the idle *state*, not only from its edge. A plugin that
+  // finishes loading (config, photo list) while the session is already idle sees
+  // no change signal, so the idle screen would stay blank until the next cycle.
+  function armIdleRunup() {
+    if (root.shown || !idle.isIdle || root.idleMs <= 0) return
+    if (root.idleMs <= 1000) {
+      root.start()
+      return
+    }
+    // The idle clock started before this plugin was ready and the elapsed part is
+    // not observable, so the run-up restarts whole: at worst the photos arrive one
+    // delay late, and they do arrive.
+    runupTimer.interval = root.idleMs - 1000
+    runupTimer.restart()
   }
 
   function stop(reason) {
@@ -159,7 +185,7 @@ Item {
   function resetLibraryState(reason) {
     fetchGeneration += 1
     if (shown) stop("library-changed")
-    manifest = []
+    photos = []
     queue = []
     paths = ({})
     captions = ({})
@@ -381,6 +407,9 @@ Item {
           console.log("oimmich unknown config keys: " + root.meta.unknown.join(", "))
         }
         root.refreshManifest()
+        // Loading can finish while the session is already idle, where no
+        // idle-change signal will ever arrive.
+        root.armIdleRunup()
       }
     }
     onExited: function (code) {
@@ -441,7 +470,7 @@ Item {
           console.log("oimmich manifest is not a list: " + JSON.stringify(String(text).substring(0, 120)))
           return
         }
-        root.manifest = list
+        root.photos = list
         root.refillQueue()
         console.log("oimmich manifest loaded: " + list.length + " photos")
         // The cache is the only thing that grows without bound; evict once the
@@ -476,6 +505,12 @@ Item {
         // an empty one asks for a refresh, and a refresh that returns another empty
         // list asks again -- a spawn loop, which is how this read before.
         if (root.forceShow && !root.shown && list.length > 0) root.start()
+        // An idle run-up that ran before this list existed, and that the user has
+        // not cancelled by coming back in the meantime.
+        if (root.startPending && !root.shown && list.length > 0) {
+          root.startPending = false
+          root.start()
+        }
       }
     }
     onExited: function (code) {
@@ -659,12 +694,10 @@ Item {
       // mapped, so dismissal is left to real key/pointer input.
       if (!isIdle) {
         runupTimer.stop()
-      } else if (root.idleMs > 0 && !root.shown) {
-        if (root.idleMs <= 1000) root.start()
-        else {
-          runupTimer.interval = root.idleMs - 1000
-          runupTimer.restart()
-        }
+        // Any activity cancels a start that was waiting on the manifest.
+        root.startPending = false
+      } else {
+        root.armIdleRunup()
       }
     }
   }
