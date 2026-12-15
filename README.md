@@ -419,7 +419,8 @@ Cache and key are yours to keep or delete:
 | `image-unreadable:<id>` | a cached file vanished under a live path (eviction, or a cache reset) | the path is dropped and re-fetched; a second failure for the same asset sets it aside for the session |
 | `api-key-changed` then `library-empty`, `hidden: library-empty` | the key file now holds a key for an account with no photos | expected: the slideshow stops instead of leaving the previous account's photo on screen |
 | `drop-stale-photo` | a refresh returned a library that does not contain the photo on screen — another account, or a changed `source.*` | the photo is cleared and the next one from the newly loaded library appears |
-| Nothing happens when idle | `display.idle_seconds` is `0`, or another idle inhibitor is active |
+| Nothing happens when idle | `display.idle_seconds` is `0`, or another idle inhibitor is active | set an idle delay, then read the console: `start-skipped:` says which reason it was |
+| `start-skipped: no-manifest`, then `manifest loaded` a second later, and still no photos | the photo list was held in a property called `manifest`. The shell assigns the plugin's own `manifest.json` to any plugin item that declares a `manifest` property, on every registry rescan, which emptied the list just as the idle run-up fired | fixed: the list lives in `photos`. Never name a plugin property `manifest` or `shell` — the shell owns both |
 | Slideshow flashes and disappears | pointer/cursor over the screen moving during the arm window |
 | Bar and notifications vanish | plugin threw inside the shell: `omarchy restart shell`, then report it |
 | Config changes ignored | check the shell console for `oimmich config errors:` |
