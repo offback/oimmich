@@ -84,7 +84,7 @@ Item {
     sourceSize.width: Math.round(root.width)
     sourceSize.height: Math.round(root.height)
     transformOrigin: Item.Center
-    scale: 1.0
+    scale: 1.0 + root.kenBurns * root.kenBurnsEase
 
     onStatusChanged: {
       if (status === Image.Ready) {
@@ -96,13 +96,30 @@ Item {
     }
   }
 
-  NumberAnimation on scale {
-    target: fg
-    property: "scale"
-    running: root.kenBurns > 0 && root.running && fg.status === Image.Ready
-    from: 1.0
-    to: 1.0 + root.kenBurns
-    duration: Math.max(2000, root.kenBurnsMs)
-    easing.type: Easing.InOutSine
+  // Ken Burns, stepped rather than animated per frame. The zoom is kenBurns over
+  // kenBurnsMs — 5% across 30 s, so at most 0.2% a second. A handful of steps a
+  // second looks the same as animating every frame, and every frame of this
+  // surface is a full-screen composite with the blurred band underneath redrawn.
+  // Animating it on the frame clock held an idle screen at 50-85% of a Vega iGPU;
+  // stepping it costs about 1%.
+  property int kenBurnsFps: 8
+  property real kenBurnsProgress: 0
+  readonly property bool zooming: kenBurns > 0 && running && fg.status === Image.Ready
+  // Easing.InOutSine, the curve the zoom had when it was a NumberAnimation.
+  readonly property real kenBurnsEase: 0.5 - 0.5 * Math.cos(Math.PI * kenBurnsProgress)
+
+  Timer {
+    id: kenBurnsTimer
+    interval: Math.max(40, Math.round(1000 / Math.max(1, root.kenBurnsFps)))
+    repeat: true
+    running: root.zooming
+    property double startedAt: 0
+    onRunningChanged: if (running) startedAt = Date.now()
+    onTriggered: {
+      const span = Math.max(2000, root.kenBurnsMs)
+      const elapsed = (Date.now() - startedAt) / span
+      root.kenBurnsProgress = elapsed >= 1 ? 1 : elapsed
+      if (elapsed >= 1) stop()
+    }
   }
 }
