@@ -119,7 +119,11 @@ def run_case(key="KEY-A", swap_to=None, swap_at=None, slow=0.0, touch_at=None,
 
         actions = []
         if touch_at is not None:
-            actions.append((touch_at, lambda: os.utime(config, None)))
+            def refresh():
+                # Force a network list: a fresh disk hit never exercises slow.
+                (cache / 'manifest.json.at').unlink(missing_ok=True)
+                os.utime(config, None)
+            actions.append((touch_at, refresh))
         if swap_at is not None and swap_to is not None:
             actions.append((swap_at, lambda: key_file.write_text(swap_to + "\n")))
         if evict_at is not None:

@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import threading
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fake_immich
@@ -60,6 +62,39 @@ class FullsizeFetch(unittest.TestCase):
         """One fetch against an existing config. Returns the CompletedProcess."""
         return subprocess.run(["bash", str(SCRIPT), "fetch", str(config), ASSET],
                               capture_output=True, text=True, timeout=60)
+
+    def test_old_download_cannot_publish_after_account_switch(self):
+        config, cache = self.write_config()
+        entered, release = threading.Event(), threading.Event()
+        original = fake_immich.Handler.do_GET
+        downloads = []
+
+        def delayed(handler):
+            if '/thumbnail' in handler.path:
+                key = handler.headers.get('x-api-key')
+                downloads.append(key)
+                if key == 'KEY-A':
+                    entered.set()
+                    release.wait(15)
+            original(handler)
+
+        with patch.object(fake_immich.Handler, 'do_GET', delayed), \
+                patch.dict(fake_immich.LIBS, {'KEY-C': fake_immich.LIBS['KEY-A']}):
+            with subprocess.Popen(['bash', SCRIPT, 'fetch', config, ASSET],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as old:
+                try:
+                    self.assertTrue(entered.wait(5))
+                    (config.parent / 'key').write_text('KEY-C\n')
+                    subprocess.run(['bash', SCRIPT, 'list', config], check=True,
+                                   capture_output=True, timeout=8)
+                finally:
+                    release.set()
+                out, _ = old.communicate(timeout=10)
+            self.assertEqual(list((cache / 'img').iterdir()), [])
+            self.assertFalse(out)
+            fresh = self.fetch_with(config)
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertEqual(downloads, ['KEY-A', 'KEY-C'])
 
     def run_fetch(self, quality="preview", redirect=None):
         """Fetch one asset. Returns (returncode, stdout, stderr, cached files)."""

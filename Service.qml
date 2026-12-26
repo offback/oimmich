@@ -184,7 +184,13 @@ Item {
   // for the same reason; this is the in-memory half.
   function resetLibraryState(reason) {
     fetchGeneration += 1
-    if (shown) stop("library-changed")
+    // A key rewrite keeps the active slideshow, but never its old frame.
+    // Clearing current below blanks both layers until the new list arrives.
+    retryTimer.stop()
+    if (shown && reason !== "api-key-changed") stop("library-changed")
+    if (current !== "") logEvent("drop-stale-photo")
+    fetchFailures = 0
+    fetchCooldownUntil = 0
     photos = []
     queue = []
     paths = ({})
@@ -419,11 +425,17 @@ Item {
 
   function refreshManifest() {
     if (!cfg) return
+    // Establish the key baseline before the first list, not one poll later.
+    if (configWatch.stamp === "") {
+      if (!stampProc.running) stampProc.running = true
+      return
+    }
     if (manifestProc.running) {
       manifestRefreshPending = true
       return
     }
     manifestRefreshPending = false
+    manifestProc.generation = fetchGeneration
     manifestProc.running = true
   }
 
@@ -448,6 +460,7 @@ Item {
 
   Process {
     id: manifestProc
+    property int generation: 0
     command: ["bash", root.pluginDir + "scripts/immich.sh", "list", root.configPath]
     stderr: StdioCollector {
       waitForEnd: true
@@ -459,11 +472,16 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (manifestProc.generation !== root.fetchGeneration) {
+          root.logEvent("discard-stale-manifest")
+          return
+        }
         var list
         try {
           list = JSON.parse(text)
         } catch (e) {
           console.log("oimmich manifest unreadable: " + e)
+          if (!root.manifestList.length) root.stop("library-unavailable")
           return
         }
         if (!Array.isArray(list)) {
@@ -655,7 +673,7 @@ Item {
     // for byte identical, so without this the slideshow would keep showing the
     // previous account until the hourly refresh came round.
     command: ["bash", "-c",
-      "for f in \"$1\" \"$2\"; do stat -Lc '%y:%s' -- \"$f\" 2>/dev/null || echo missing; done",
+      "for f in \"$1\" \"$2\"; do stat -Lc '%y:%z:%i:%s' -- \"$f\" 2>/dev/null || echo missing; done",
       "_", root.configPath, root.keyPath]
     stdout: StdioCollector {
       waitForEnd: true
@@ -666,6 +684,7 @@ Item {
         if (configWatch.stamp === "") {
           configWatch.stamp = configStamp
           configWatch.keyStamp = keyStamp
+          root.refreshManifest()
           return
         }
         if (configStamp !== configWatch.stamp) {
@@ -675,6 +694,7 @@ Item {
         if (keyStamp !== configWatch.keyStamp) {
           configWatch.keyStamp = keyStamp
           root.logEvent("api-key-changed")
+          root.resetLibraryState("api-key-changed")
           root.refreshManifest()
         }
       }

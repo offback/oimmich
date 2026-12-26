@@ -13,13 +13,15 @@ Requirements: `python3` (stdlib only), `quickshell`, and a Wayland session.
 Cases are skipped, not failed, when either is missing.
 
 **Each case puts a full-screen overlay on your desktop with exclusive keyboard
-focus for 15–25 seconds.** The whole suite is about 90 seconds. Run it when you
+focus for 8–26 seconds.** Allow about three minutes for the whole suite. Run it when you
 can leave the machine alone.
 
 ## What each case guards
 
 | Case | The bug it would catch |
 | --- | --- |
+| `test_switch_before_first_poll_discards_initial_list` | A key changed during startup must invalidate the first list. |
+| `test_shared_id_requires_a_fresh_download_after_key_swap` | A shared asset ID must not retain a decoded frame or reuse a path from the previous account. |
 | `test_swap_to_empty_account_hides_the_slideshow` | A key swap to an account with no photos left the previous account's photo on screen until input, lock or quit (`queue-empty` on every tick, no `hidden`). |
 | `test_swap_to_another_account_replaces_the_photo` | The same swap to an account *with* photos must replace the photo rather than blank the screen — and must not stop the slideshow. |
 | `test_swap_during_an_inflight_refresh_is_retried` | The key-change notification was consumed before the refresh was requested, and `refreshManifest()` returns while a list is running: a swap landing mid-list was dropped and the old library applied for up to an hour. |
@@ -104,6 +106,8 @@ the backup before a hand-written config is replaced, the API key never read or
 changed, `timing` writing `idle.lock = idle + N*60` into `shell.json` without
 disturbing the rest of it, and a catalog failure being reported instead of
 written out as an empty list.
+
+`test_fullsize_fetch.py` also pauses a download across a key switch and verifies that neither the old image nor its caption is published under the new key.
 
 `test_hardening.py` holds the three properties a security pass established: the
 API key is in no process's argv (it travels in a `0600` curl config), the cache is

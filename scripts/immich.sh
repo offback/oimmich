@@ -86,6 +86,20 @@ PEOPLE=$(jq -c '.config.source.people // []' <<<"$SNAP")
 # Same reasoning: a bare string here would otherwise be read as "everyone".
 jq -e 'type == "array"' <<<"$PEOPLE" >/dev/null || die "config source.people must be a list"
 
+# Lock the directory, not the origin file (which is atomically replaced).
+# Read the key under that lock so a queued worker cannot restore an old key.
+mkdir -p "$CACHE_DIR"
+exec {cache_fd}<"$CACHE_DIR"
+flock -x "$cache_fd"
+unlock_cache() { flock -u "$cache_fd"; }
+relock_cache() {
+  flock -x "$cache_fd"
+  if [[ $(cat "$ORIGIN_FILE" 2>/dev/null) != "$ORIGIN" ]]; then
+    if [[ -n ${1:-} ]]; then rm -f -- "$1"; fi
+    die "cache origin changed during request; discarded stale result"
+  fi
+}
+
 [[ -f $KEY_FILE && -r $KEY_FILE ]] || die "API key file not readable: $KEY_FILE (see README: create it 0600)"
 KEY_MODE=$(stat -Lc %a -- "$KEY_FILE") || die "cannot inspect API key file permissions: $KEY_FILE"
 [[ $KEY_MODE == 600 ]] || die "API key file permissions are $KEY_MODE, expected 600: chmod 600 -- '$KEY_FILE'"
@@ -126,11 +140,14 @@ if [[ ! -f $ORIGIN_FILE || $(cat "$ORIGIN_FILE" 2>/dev/null) != "$ORIGIN" ]]; th
   if [[ -n $(find "$IMG_DIR" -maxdepth 1 -type f ! -name '.*' -print -quit) ]]; then
     had_cache=1
   fi
-  find "$IMG_DIR" -maxdepth 1 -type f ! -name '.*' -delete 2>/dev/null || true
+  find "$IMG_DIR" -maxdepth 1 -type f ! -name '.*' -delete || die "cannot reset image cache"
   rm -f "$MANIFEST" "$MANIFEST_STAMP" "$MANIFEST_SRC"
   printf '%s\n' "$ORIGIN" > "$ORIGIN_FILE.tmp.$$" && mv -f "$ORIGIN_FILE.tmp.$$" "$ORIGIN_FILE"
   if (( had_cache )); then note "cache reset: server, api key or image quality changed"; fi
 fi
+
+# Only cache readers need to retain the lock through their initial lookup.
+case $CMD in list|fetch) ;; *) unlock_cache ;; esac
 
 # The api key must not travel on a command line: /proc/<pid>/cmdline is readable,
 # so a curl started with -H "x-api-key: ..." hands the key to every process on the
@@ -549,7 +566,9 @@ cmd_list() {
   fi
 
   local out tmp
+  unlock_cache
   out=$(build_manifest) || die "manifest build failed"
+  relock_cache
   # A person UUID that matches nothing (or belongs to someone whose photos are
   # all videos) reads exactly like a small library from here: an empty list and
   # a screensaver that never appears. Say it once per build.
@@ -587,16 +606,20 @@ ext_for() {
 # deriving it with ${1%.*} turned "<id>.caption.json" into
 # "<id>.caption.caption.json" whenever the caller had been handed the caption by
 # mistake, which is exactly the bug the cache-hit scan used to have.
-caption_json() {
-  local id=$1 cap="$IMG_DIR/$id.caption.json"
+emit_fetch() {
+  local id=$1 path=$2 cap="$IMG_DIR/$1.caption.json" meta
   if [[ ! -s $cap ]]; then
-    api_get "/api/assets/$id" 2>/dev/null |
+    unlock_cache
+    meta=$(api_get "/api/assets/$id" 2>/dev/null |
       jq -c '{date: (.fileCreatedAt // .localDateTime // ""),
               place: ([.exifInfo.city, .exifInfo.state, .exifInfo.country]
-                      | map(select(. != null and . != "")) | join(", "))}' > "$cap" 2>/dev/null || true
-    [[ -s $cap ]] || printf '{"date":"","place":""}\n' > "$cap"
+                      | map(select(. != null and . != "")) | join(", "))}' 2>/dev/null) || meta=""
+    relock_cache
+    [[ -n $meta ]] || meta='{"date":"","place":""}'
+    printf '%s\n' "$meta" > "$cap"
     chmod 600 -- "$cap" 2>/dev/null || true
   fi
+  printf '%s\n' "$path"
   cat "$cap"
 }
 
@@ -624,7 +647,7 @@ cmd_fetch() {
                -printf '%T@ %p\n' 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)
   if [[ -n $existing && -s $existing ]]; then
     touch "$existing"   # LRU: usage is recency
-    printf '%s\n%s\n' "$existing" "$(caption_json "$id")"
+    emit_fetch "$id" "$existing"
     return 0
   fi
 
@@ -638,6 +661,7 @@ cmd_fetch() {
   # The redirect walk lives in download_asset, shared with `check`: fullsize is
   # answered with a redirect to the original, and the api key must never follow
   # it off server.url.
+  unlock_cache
   download_asset "$id" "$tmp"
   code=$DL_CODE
   rc=$DL_RC
@@ -678,12 +702,13 @@ cmd_fetch() {
   fi
 
   local dest="$IMG_DIR/$id.$(ext_for "$ctype")"
+  relock_cache "$tmp"
   mv -f "$tmp" "$dest"
   # A previous download with a different content type leaves a second file for
   # the same asset; keep the one that was just written.
   find "$IMG_DIR" -maxdepth 1 -type f \( "${img_match[@]}" \) ! -path "$dest" \
     -delete 2>/dev/null || true
-  printf '%s\n%s\n' "$dest" "$(caption_json "$id")"
+  emit_fetch "$id" "$dest"
 }
 
 # ---------------------------------------------------------------- prune
