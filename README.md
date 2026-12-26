@@ -1,12 +1,13 @@
 # oimmich for Omarchy
 
-Your Immich library, on your idle screen. Photos are fitted whole to the screen
-and the space they cannot fill is filled with a blown-up, blurred copy of the
-same photo — so a portrait never sits in black bars, and a panorama never gets
-cropped to fit.
+Turn your idle Omarchy desktop into a slideshow from your Immich library. Show
+all your photos or pick albums, people and dates. Each screen shows the same
+photo, fitted to that display with a blurred background instead of black bars.
+You can turn off the slow zoom or add a clock, date and photo caption.
 
-Built as an Omarchy shell plugin, so it installs with one command and survives
-`omarchy update`.
+[Quick start](#quick-start) · [Upgrade](#upgrade) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting) · [Release notes](https://github.com/offback/oimmich/releases/latest)
+
+**This is a screensaver, not a lock screen.** Keep Omarchy’s session lock enabled.
 
 | Portrait | Landscape |
 | --- | --- |
@@ -19,9 +20,8 @@ blurred side fill, the 16:9 photo covers the screen with nothing to fill.
 
 - Omarchy on Hyprland 0.56 or newer (needs the Quickshell shell, `omarchy.idle`,
   and Lua-configured Hyprland).
-- `curl`, `jq` and `lua` on `PATH`. All three are hard dependencies of the
-  Omarchy base system (`jq` is pulled in by `omarchy`, `lua` by `hyprland`), so
-  there is nothing to install.
+- `curl`, `jq`, `lua`, `python3` (for download redirects) and `flock` (from `util-linux`) on `PATH`. The helper
+  uses `flock` to keep account switches and cache writes from overlapping.
 - An Immich server you can reach over HTTP(S), and an API key.
 
 ## What it runs
@@ -34,15 +34,17 @@ with your own user permissions.
 | --- | --- |
 | `bash scripts/immich.sh …` | The only thing that talks to Immich: `curl` requests, a `jq` pipeline, and reads/writes under `cache.dir`. |
 | `lua scripts/config-to-json.lua` | Reads your config and prints the merged JSON. |
-| `stat -Lc %Y:%s <config> <key>` | One stat every 1.5 s, to notice a config edit or a new key in the same file. |
+| `stat -Lc '%y:%z:%i:%s'` | Checks the config and key every 1.5 seconds for edits and file replacements. |
 | `omarchy-shell lock isLocked` | Every 2 s while the photos are up, so the slideshow stops when the session locks. |
 
 `immich.sh` uses `curl` for HTTP and `jq` for JSON, plus coreutils (`mkdir`,
-`mv`, `find`, `du`, `stat`, `touch`, `sha256sum`, `date`). It writes only inside
-`cache.dir`, and reads the API key from `server.api_key_file` (`0600`) to send
-it as an `x-api-key` header to `server.url` and nowhere else. A download that
-Immich redirects off `server.url` — a signed object-storage URL, say — is refused
-rather than followed, so the key cannot be carried to a third host.
+`mv`, `find`, `du`, `stat`, `touch`, `sha256sum`, `date`). It stores photos and metadata in
+`cache.dir`, uses temporary files during requests, and reads the API key from `server.api_key_file` (`0600`) to send
+it as an `x-api-key` header to `server.url` and nowhere else. A download
+can follow a relative redirect, but the scheme, hostname and port must match
+the configured server. External storage redirects and URLs containing user
+credentials are refused. Use HTTPS with certificate verification enabled; HTTP
+sends both the key and your photos in clear text.
 
 The key also never appears on a command line, where `/proc` would show it: it is
 handed to `curl` in a `0600` config file that is removed when the run exits. And
@@ -69,14 +71,16 @@ omarchy plugin add https://github.com/offback/oimmich.git --enable
 
 ```bash
 install -d -m 700 ~/.config/omarchy/oimmich
-install -m 600 /dev/null ~/.config/omarchy/oimmich/api-key
+touch ~/.config/omarchy/oimmich/api-key
+chmod 600 ~/.config/omarchy/oimmich/api-key
 omarchy-launch-editor ~/.config/omarchy/oimmich/api-key
 ```
 
-3. Run the setup menu from the installed plugin. Enter your Immich server's URL
-   in the server section, then use **7) idle + lock screen** to set when photos
-   start and when the session locks. The tool saves a backup before editing
-   `shell.json` and disables the stock screensaver:
+3. Paste the key into the file, save it and close the editor. Run the menu below.
+   On first launch, choose **1) server url**, enter the full HTTPS address, then
+   choose **4) test the connection**. Return to the main menu and choose
+   **7) idle + lock screen** to set both timers and disable the stock screensaver.
+   Use **s) save** to save any remaining edits.
 
 ```bash
 ~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config
@@ -90,6 +94,19 @@ omarchy-launch-editor ~/.config/omarchy/oimmich/api-key
 
 The tool never asks for or displays the key itself. Prefer to edit the files by
 hand? Follow the manual setup below instead; neither route requires a daemon.
+
+## Upgrade
+
+```bash
+omarchy plugin update io.github.offback.oimmich
+~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config doctor
+```
+
+Keep your existing `config.lua` and API key. If `doctor` flags the key file,
+set its permissions to `0600` with `chmod 600 ~/.config/omarchy/oimmich/api-key`
+(or substitute your custom key path). Check that `flock` and `python3` are on
+`PATH`. See the [v1.0.0 release notes](https://github.com/offback/oimmich/releases/tag/v1.0.0)
+for account switching, idle startup and download changes.
 
 ## Manual setup and API key permissions
 
@@ -112,7 +129,7 @@ In Immich: *Account Settings → API Keys → New API Key*, with these permissio
 | `asset.read` | listing photos, timestamps, EXIF |
 | `asset.view` | fetching the image files (thumbnails/previews) |
 | `album.read` | listing albums, reading a chosen album |
-| `person.read` | only if `source.people` names people instead of using their UUIDs |
+| `person.read` | for the people picker and name lookups; not needed for UUIDs |
 | `asset.download` | only if you set `sizing.quality = "fullsize"`: Immich answers a fullsize request with a redirect to the original file, and that is a different permission |
 
 Nothing else: no admin scopes, no write/upload/delete. The key never goes in this
@@ -120,7 +137,8 @@ repo or in the config file — it lives in its own `0600` file:
 
 ```bash
 install -d -m 700 ~/.config/omarchy/oimmich
-install -m 600 /dev/null ~/.config/omarchy/oimmich/api-key
+touch ~/.config/omarchy/oimmich/api-key
+chmod 600 ~/.config/omarchy/oimmich/api-key
 omarchy-launch-editor ~/.config/omarchy/oimmich/api-key
 ```
 
@@ -129,30 +147,22 @@ The plugin refuses to use a key file whose permissions are not `0600`; if your
 editor replaces the file and changes its mode, run
 `chmod 600 ~/.config/omarchy/oimmich/api-key` before starting the slideshow.
 
-**3. Turn off the stock screensaver**
+**3. Set your server and idle timers**
 
-The stock one is a terminal running `ttfx`. Ours replaces it, so:
+Create `~/.config/omarchy/oimmich/config.lua` with the following contents,
+replacing the example URL. See [config.example.lua](config.example.lua) for all options.
 
-```bash
-jq '.idle.screensaver = 0' ~/.config/omarchy/shell.json > /tmp/shell.json \
-  && mv /tmp/shell.json ~/.config/omarchy/shell.json
+```lua
+return {
+  server = { url = "https://immich.example.com" },
+  display = { idle_seconds = 60 },
+}
 ```
 
-Or edit `~/.config/omarchy/shell.json` by hand — `idle.screensaver: 0` disables
-it. `idle.lock` is untouched by the plugin: the slideshow cancels itself when the
-session locks, and the lock screen draws above it either way.
-
-Both keys are **seconds since the user went idle**, not delays after each other.
-So if the photos should start at 60s and the screen should lock ten minutes
-after the photos start, set the plugin's `display.idle_seconds = 60` and:
-
-```bash
-jq '.idle.lock = 660' ~/.config/omarchy/shell.json > /tmp/shell.json \
-  && mv /tmp/shell.json ~/.config/omarchy/shell.json
-```
-
-`660 = 60 + 600`. Setting it to `600` would lock nine minutes after the photos
-start, not ten.
+In `~/.config/omarchy/shell.json`, set `idle.screensaver` to `0` to disable
+Omarchy’s stock screensaver. Keep the other settings. Both timers count from
+when you went idle. For photos after one minute and a lock ten minutes later,
+set `idle.lock` to `660` (60 + 600), not `600`. The plugin stops when the session locks.
 
 **4. Check it**
 
@@ -180,13 +190,14 @@ a key without `asset.download` is named as such instead of passing.
 it: the key file's mode and size, whether the stock screensaver is off, where the
 cache is, and whether the plugin is installed at all.
 
-Then wait for the idle timeout, or force it immediately:
+Wait for the idle timeout, or preview immediately in a separate Quickshell process:
 
 ```bash
-OIMMICH_IDLE_MS=4000 quickshell -p ~/.config/omarchy/plugins/io.github.offback.oimmich
+OIMMICH_FORCE_SHOW=1 quickshell -p ~/.config/omarchy/plugins/io.github.offback.oimmich
 ```
 
-Any key or pointer movement dismisses it; the session lock cancels it.
+After the two-second input delay, press a key, click, scroll or move the pointer
+to dismiss the photos. Stop the preview process with Ctrl+C in its terminal.
 
 ## Configuration
 
@@ -197,26 +208,22 @@ file's mtime is polled every 1.5s; a change is re-read and applied within a
 couple of seconds, and while the slideshow is up the new timing, blur and
 opacity take effect on the next frame.
 
-Four exceptions worth knowing:
+### What changes on reload
 
-- Changing `source.*` (albums, people, date window, order) rebuilds the photo list,
-  which walks your whole library: expect a pause of a few seconds for a curated
-  album, a minute or so for a very large library. It happens on save, not after
-  `cache.refresh_minutes`.
-- A config with errors is reported on the shell console (`oimmich config
-  errors: …`) and the **last good config keeps running** — a typo will not blank
-  your screensaver.
-- Changing `server.url`, `server.api_key_file`, `cache.dir` or `sizing.quality`
-  **resets the cache**: the manifest and every downloaded image are deleted,
-  because a cache filled from one server — or with previews, when the config now
-  asks for originals — must never be shown under the new setting, not even after
-  a restart. The first start after upgrading does this once, since caches created
-  before this version carry no record of which server filled them.
-- **Rewriting the key file is a server change too.** The key's *contents* pick
-  the account, so replacing the key in place — same path, same config — rebuilds
-  the cache from the new account within a second or two and takes the previous
-  account's photo off the screen. If the new account has no photos, the
-  slideshow stops (`hidden: library-empty`) rather than keeping it up.
+- **Photos:** Editing `source.*` requests a new list without waiting for the
+  hourly refresh. Large libraries can take time. A list refresh drops a visible
+  photo if it no longer matches the selection.
+- **Config errors:** The shell logs `oimmich config errors` and keeps the last
+  valid settings. Fix the file and save again.
+- **Account switches:** When the watcher notices a key rewrite, it clears both
+  photo layers, captions and queued downloads before loading the replacement list.
+  Even if the accounts share an asset ID, the old frame is not reused. The
+  screen can briefly go blank. An empty library stops the slideshow.
+- **Disk cache:** Each cache directory records its server URL, key fingerprint
+  and image quality. A mismatch clears the stored list, images and captions.
+  Workers check again under a lock before publishing network results, so late
+  downloads cannot refill a different account’s cache. Changing `cache.dir`
+  switches directories; it does not erase the old one.
 
 Missing keys fall back to the defaults below; unknown keys, wrong types and
 out-of-range values are reported on the shell console instead of breaking the
@@ -226,7 +233,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | --- | --- | --- |
 | `server.url` | `https://immich.example.com` | Your Immich server |
 | `server.api_key_file` | `~/.config/omarchy/oimmich/api-key` | Path to the key file, `0600` |
-| `server.verify_tls` | `true` | `false` only for a self-signed cert |
+| `server.verify_tls` | `true` | Keep enabled; disabling it prevents certificate checks |
 | `source.albums` | `{}` (whole library) | Album names or UUIDs |
 | `source.people` | `{}` (everyone) | Person names or UUIDs: only photos those faces appear in |
 | `source.mode` | `shuffle` | How the list itself is ordered: `newest`, `oldest`, or `shuffle` (leave it as the server returns it). Only visible with `display.order = "sequential"` — the default shuffle throws this order away, see *Order* below |
@@ -235,7 +242,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `display.idle_seconds` | `150` | Idle time before the slideshow starts; `0` disables |
 | `display.seconds_per_photo` | `30` | How long each photo stays |
 | `display.crossfade_ms` | `1200` | Crossfade duration |
-| `display.ken_burns` | `true` | Very slow zoom while a photo is up |
+| `display.ken_burns` | `true` | Slow zoom in eight steps per second to reduce idle GPU work |
 | `display.order` | `shuffle` | `sequential` keeps the order `source.mode` chose; `shuffle` randomises it |
 | `display.prefetch` | `3` | Photos downloaded ahead of the one on screen |
 | `sizing.quality` | `preview` | `preview` (~1440px) or `fullsize` (4K panels; needs `asset.download`, Immich redirects fullsize to the original). Changing it clears the cache once — a cached preview cannot stand in for an original |
@@ -246,7 +253,7 @@ slideshow. `config.example.lua` in this repo is the same file with comments.
 | `overlay.position` | `bottom-left` | `bottom-left`, `bottom-right`, `top-left`, `top-right` |
 | `cache.dir` | `~/.cache/oimmich` | Image + manifest cache |
 | `cache.max_gb` | `2` | Cache size cap, evicted oldest-first. Eviction runs at startup, then every six hours |
-| `cache.refresh_minutes` | `60` | How often the photo list is refreshed. A change to `source.*` still rebuilds immediately |
+| `cache.refresh_minutes` | `60` | How often the photo list is refreshed. A change to `source.*` still requests a rebuild on save |
 
 ### Order: newest first, or random
 
@@ -291,14 +298,7 @@ when one matches nothing — worth running after pasting UUIDs, because the sear
 API answers an unknown (but well-formed) UUID with an empty result rather than
 an error.
 
-Minimal working config:
-
-```lua
-return {
-  server = { url = "https://immich.example.com" },
-  display = { idle_seconds = 300, seconds_per_photo = 20 },
-}
-```
+See the [manual setup](#manual-setup-and-api-key-permissions) for a minimal `config.lua`.
 
 ## Configure from a terminal
 
@@ -324,22 +324,18 @@ whether it exists.
 | `oimmich-config` | the menu: server, photos, timing, look, overlay, cache, idle + lock |
 | `oimmich-config doctor` | config, key file (mode and size), server and permissions, plugin, stock screensaver, cache — in one page |
 | `oimmich-config albums` / `people` | the list the pickers use; `--json` for scripts |
-| `oimmich-config set display.idle_seconds=60 source.mode=newest` | write settings without the menu |
+| `oimmich-config set display.idle_seconds=60 source.mode=newest display.order=sequential` | write settings without the menu |
 | `oimmich-config get source.albums` | print one effective value |
 | `oimmich-config timing --idle 60 --lock-after 10` | photos after 60s idle, screen locks at 660s |
-| `oimmich-config cache --clear` / `--prune` | |
+| `oimmich-config cache --clear` / `--prune` | Clear the cache or evict the oldest files down to the size limit |
 | `oimmich-config link [--dir D]` | symlink this command into `~/.local/bin` (or `D`) |
 | `oimmich-config uninstall [--purge]` | remove the plugin, restore the stock screensaver |
 
-The menu opens on **server** — url, key file, `verify_tls` — because that is the
-one setting with no sensible default and nothing else works without it: on a
-fresh install the tool asks for the address before it shows anything else, and
-`set server.url=…` does the same from a shell. The scheme is optional, so
-`im.gearcc.com` becomes `https://im.gearcc.com` and `192.168.10.21:2283` becomes
-`http://192.168.10.21:2283` — a bare host is https, a host with a port,
-`localhost`, or a bare IP is http, because that is what a self-hosted server on a
-LAN answers. `4) test the connection` runs the same check as `doctor` against the
-settings as they stand in the menu, so a url can be tried before it is written.
+On a fresh install the **server** menu opens first. On an existing setup select
+**1) server**. Enter the complete URL, such as `https://photos.example.com`,
+to avoid guessing the scheme. A bare hostname defaults to HTTPS, but a host with
+a port, `localhost` or a bare IP defaults to HTTP. **4) test the connection**
+checks the current menu settings before you save them.
 
 The pickers use `fzf` when it is installed and a numbered list otherwise
 (`OIMMICH_NO_FZF=1` forces the numbered one). Either way the menu shows what is
@@ -393,43 +389,45 @@ photo is decoded at screen size, not native size.
 ## Uninstall
 
 ```bash
-omarchy plugin remove io.github.offback.oimmich
-jq '.idle.screensaver = 150' ~/.config/omarchy/shell.json > /tmp/shell.json \
-  && mv /tmp/shell.json ~/.config/omarchy/shell.json
+~/.config/omarchy/plugins/io.github.offback.oimmich/scripts/oimmich-config uninstall
 ```
 
-Cache and key are yours to keep or delete:
-`rm -rf ~/.cache/oimmich ~/.config/omarchy/oimmich`.
+Confirm to remove the plugin and restore the stock screensaver to 150 seconds.
+Your cache, configuration and API key are kept by default. Add `--purge` only
+if you also want to remove the cache and configuration directory, including
+any key stored there. Revoke an unused key in Immich separately.
 
 ## Troubleshooting
 
 | Symptom | Cause | What to do |
 | --- | --- | --- |
-| Photo list loads, every image 403s | `asset.view` missing from the key |
-| `check` fails at the albums line | `album.read` missing, or the key is wrong |
+| Key file permissions error | The helper requires exactly `0600` | Run `chmod 600` on the configured key file, then run `doctor` again. |
+| Photo list loads, every preview returns 403 | Missing `asset.view` | Grant `asset.view` and run `doctor`. |
+| `check` fails at the albums line | Missing `album.read` or an invalid key | Check the key and its permissions in Immich. |
 | `check` prints `no photos - check this UUID` for a person | that UUID matches nothing, or every photo of that person is a video | copy the UUID again from the person's page in Immich (`…/people/<uuid>`) |
 | `cannot list people: names in source.people need person.read` | a name was used and the key cannot read `/api/people` | use the person's UUID instead, or add `person.read` to the key |
 | `person not found: <name>` | the name in `source.people` matches no named person (unnamed face clusters have no name) | use the UUID |
 | `download failed for <id> (http 403) - fullsize needs asset.download on the key` | `sizing.quality = "fullsize"` and the key lacks `asset.download`; Immich redirects a fullsize request to `/original`, which wants that permission | add `asset.download`, or leave `quality` at `preview` |
 | `thumbnail fetch failed (http 403) - fullsize needs asset.download on the key` | the same, seen by `check`: it followed the fullsize redirect to `/original` and was refused | add `asset.download`, or leave `quality` at `preview` |
 | `refusing to follow the download redirect … another host` | Immich served a redirect off `server.url` (object storage, a CDN) | deliberate: the `x-api-key` header is never sent to a third host. Use `preview`, or keep originals on the Immich host |
-| 404 on individual photos | Immich has no media for that asset: skipped, and remembered for the session so it is not re-probed on every refill (`skip-missing-media`) |
+| 404 on individual photos | Immich has no media for that asset | Skipped, and remembered for the session so it is not re-probed on every refill (`skip-missing-media`) |
 | Every photo is skipped, then `hidden: no-usable-assets` | every asset in the list answered 404 | the `skip-missing-media` lines name them; a restart probes each once |
 | `download interrupted for <id> (curl exit N)` or `short read` | the transfer did not finish — timeout, dropped connection, a proxy closing early | nothing is cached; the next attempt starts clean |
 | `image-unreadable:<id>` | a cached file vanished under a live path (eviction, or a cache reset) | the path is dropped and re-fetched; a second failure for the same asset sets it aside for the session |
 | `api-key-changed` then `library-empty`, `hidden: library-empty` | the key file now holds a key for an account with no photos | expected: the slideshow stops instead of leaving the previous account's photo on screen |
-| `drop-stale-photo` | a refresh returned a library that does not contain the photo on screen — another account, or a changed `source.*` | the photo is cleared and the next one from the newly loaded library appears |
+| `drop-stale-photo` | The key changed or a filter excluded the visible photo | Expected: both layers clear before the replacement appears. |
+| `discard-stale-manifest` or `cache origin changed during request` | A request finished after the account or cache identity changed | Expected during a switch. If photos do not return, run `doctor` with the new key. |
 | Nothing happens when idle | `display.idle_seconds` is `0`, or another idle inhibitor is active | set an idle delay, then read the console: `start-skipped:` says which reason it was |
-| `start-skipped: no-manifest`, then `manifest loaded` a second later, and still no photos | the photo list was held in a property called `manifest`. The shell assigns the plugin's own `manifest.json` to any plugin item that declares a `manifest` property, on every registry rescan, which emptied the list just as the idle run-up fired | fixed: the list lives in `photos`. Never name a plugin property `manifest` or `shell` — the shell owns both |
-| Slideshow flashes and disappears | pointer/cursor over the screen moving during the arm window |
-| Bar and notifications vanish | plugin threw inside the shell: `omarchy restart shell`, then report it |
-| Config changes ignored | check the shell console for `oimmich config errors:` |
+| `start-skipped: no-manifest` | Idle timeout arrived before the list | The slideshow starts when photos arrive if you are still idle. Update older builds if a shell rescan keeps clearing the list. |
+| Slideshow flashes and disappears | Input or a session lock dismissed it | Look for `hidden:` in the log and check your lock timer. |
+| Bar and notifications vanish | Possible shell error | Run `omarchy restart shell` and report the error. |
+| Config changes ignored | Invalid Lua or settings | Look for `oimmich config errors:` and correct the file. |
 | Console says `unknown config keys: monitors` | `monitors.mode` was removed: the plugin has only ever shown the same photo on every screen, so the key never did anything | delete the `monitors` block; every screen already behaves that way |
-| Photos never appear, log says `manifest unreadable` | the fetch script failed; the `oimmich manifest stderr:` line right after it says why — usually a wrong `server.api_key_file` |
+| Photos never appear, log says `manifest unreadable` | the fetch script failed | The `oimmich manifest stderr:` line right after it says why — usually a wrong `server.api_key_file` |
 | `manifest hit the 400 page cap` | the library is bigger than 400 pages of 1000, or paging is looping: the build now fails instead of caching a prefix | narrow `source.albums`, `source.people` or the date window, or raise the cap in `scripts/immich.sh` |
 | Every photo appears after editing `source.albums` / `source.people` | the value is not a list — `albums = "Camera"` or `people = "<uuid>"` is rejected instead of being read as "everything" | `config errors: source.albums must be a list …` / `source.people must be a list …` |
 | Console says `the source selection matched no photos` | `albums` + `people` together selected nothing, or a person UUID is wrong | run `immich.sh check`, which tests each person on its own |
-| Slideshow gives up and stays away for five minutes | five consecutive download failures, so the server is unreachable: `fetch-failed:1 (5/5)`, then `fetch-cooldown: 5min` and `hidden: fetch-failures`. It tries again after the cooldown |
+| Slideshow gives up and stays away for five minutes | Five consecutive download failures | Check connectivity and permissions. Look for `fetch-failed:1 (5/5)`, then `fetch-cooldown: 5min` and `hidden: fetch-failures`. A new idle session can start after the cooldown |
 
 Config and script problems are reported on the shell's console
 (`journalctl --user -f` or the terminal that launched it).
@@ -437,7 +435,7 @@ Config and script problems are reported on the shell's console
 ## Development
 
 ```bash
-# run the plugin in a throwaway shell, no effect on the running desktop
+# run the plugin in a separate shell; the overlay takes keyboard focus
 OIMMICH_IDLE_MS=4000 QT_ASSUME_STDERR_HAS_CONSOLE=1 \
   quickshell -p .
 
@@ -452,12 +450,14 @@ QML_XHR_ALLOW_FILE_READ=1 QT_ASSUME_STDERR_HAS_CONSOLE=1 \
   /usr/lib/qt6/bin/qml preview.qml
 
 # the data layer, without the UI
-scripts/immich.sh check <config.lua>
-scripts/immich.sh list  <config.lua> | jq length
-scripts/immich.sh fetch <config.lua> <asset-id>
-scripts/immich.sh prune <config.lua>
+config=~/.config/omarchy/oimmich/config.lua
+scripts/immich.sh check "$config"
+scripts/immich.sh list  "$config" | jq length
+scripts/immich.sh fetch "$config" "$asset_id"  # set asset_id to a UUID first
+scripts/immich.sh prune "$config"
 
-# behaviour tests: the real plugin against a fake Immich, about 90 s
+# behaviour tests: the real plugin against a fake Immich, allow about 3 minutes
+# Wayland cases take full-screen keyboard focus; use a test session
 python3 -m unittest discover -s tests -v
 
 # before publishing
