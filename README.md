@@ -20,8 +20,8 @@ blurred side fill, the 16:9 photo covers the screen with nothing to fill.
 
 - Omarchy on Hyprland 0.56 or newer (needs the Quickshell shell, `omarchy.idle`,
   and Lua-configured Hyprland).
-- `curl`, `jq`, `lua`, `python3` (for download redirects) and `flock` (from `util-linux`) on `PATH`. The helper
-  uses `flock` to keep account switches and cache writes from overlapping.
+- `curl` **8.4+**, `jq`, `lua`, `python3` (for download redirects) and `flock` (from `util-linux`) on `PATH`. The helper
+  uses `flock` to keep account switches and cache writes from overlapping. curl 8.4+ enforces a byte limit even for chunked responses with no `Content-Length`.
 - An Immich server you can reach over HTTP(S), and an API key.
 
 ## What it runs
@@ -43,8 +43,11 @@ with your own user permissions.
 it as an `x-api-key` header to `server.url` and nowhere else. A download
 can follow a relative redirect, but the scheme, hostname and port must match
 the configured server. External storage redirects and URLs containing user
-credentials are refused. Use HTTPS with certificate verification enabled; HTTP
-sends both the key and your photos in clear text.
+credentials are refused. API responses are capped at 8 MiB and each asset
+transfer at 64 MiB during download (including redirects and responses without
+`Content-Length`); an oversized partial download is discarded. Use HTTPS with
+certificate verification enabled; HTTP sends both the key and your photos in
+clear text.
 
 The key also never appears on a command line, where `/proc` would show it: it is
 handed to `curl` in a `0600` config file that is removed when the run exits. And

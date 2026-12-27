@@ -165,6 +165,17 @@ chmod 600 -- "$HDR_FILE"
 printf 'header = "x-api-key: %s"\n' "$(printf '%s' "$KEY" | sed 's/[\\"]/\\&/g')" > "$HDR_FILE" ||
   die "cannot write $HDR_FILE"
 
+# Older curl can reject a large Content-Length but cannot enforce
+# --max-filesize on a chunked response while streaming. Refuse to run rather
+# than silently accepting an unbounded body on those clients.
+CURL_VERSION=$(curl --version | awk 'NR == 1 { print $2 }') || die "curl is required"
+if [[ ! $CURL_VERSION =~ ^([0-9]+)\.([0-9]+)\. ]]; then
+  die "cannot determine curl version: $CURL_VERSION"
+fi
+if (( 10#${BASH_REMATCH[1]} < 8 || (10#${BASH_REMATCH[1]} == 8 && 10#${BASH_REMATCH[2]} < 4) )); then
+  die "curl 8.4 or newer is required to bound chunked response bodies"
+fi
+
 # `--proto '=https,http'` is not about server.url (already checked by the loader):
 # it stops any other scheme -- file://, ftp://, dict:// -- from being fetched or
 # redirected to, which matters because the header file above is handed to every
@@ -174,9 +185,16 @@ CURL_BASE=(curl -sS --connect-timeout 5 --max-time 45 --retry 2 --retry-delay 1
            --proto '=https,http'
            -K "$HDR_FILE" -H 'accept: application/json')
 [[ $VERIFY_TLS == "false" ]] && CURL_BASE+=(-k)
+# Bound bytes *during* transfer, before an API body enters Bash command
+# substitution or a download can fill the cache. curl >= 8.4 enforces this
+# even without Content-Length (including chunked responses); HTTP headers
+# alone are not a trustworthy limit. Keep fullsize photos useful while refusing
+# unreasonably large single assets.
+API_MAX_BYTES=$((8 * 1024 * 1024))
+ASSET_MAX_BYTES=$((64 * 1024 * 1024))
 # --fail-with-body for API JSON so an HTML error page is never parsed as data;
 # the image fetch needs the status code instead, so it uses the bare array.
-CURL=("${CURL_BASE[@]}" --fail-with-body)
+CURL=("${CURL_BASE[@]}" --max-filesize "$API_MAX_BYTES" --fail-with-body)
 
 # Never let an API response or a config value become shell syntax: ids and
 # paths are passed as argv and validated before they touch the filesystem.
@@ -213,7 +231,7 @@ download_asset() {
   while :; do
     : > "$out"
     rc=0
-    code=$("${CURL_BASE[@]}" -o "$out" -D "$hdr" -w '%{http_code}' "$target") || rc=$?
+    code=$("${CURL_BASE[@]}" --max-filesize "$ASSET_MAX_BYTES" -o "$out" -D "$hdr" -w '%{http_code}' "$target") || rc=$?
     # Only redirects are worth following; 404 and curl failures are answers.
     [[ $rc == 0 && $code == 30[1278] ]] || break
     loc=$(awk 'BEGIN{IGNORECASE=1} /^location:/ { sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit }' "$hdr")
@@ -381,6 +399,9 @@ cmd_check() {
   rm -f "$tmp"
   if [[ $DL_CODE == 404 ]]; then
     die "no media for asset $id (Immich answered 404)"
+  fi
+  if (( DL_RC == 63 )); then
+    die "thumbnail exceeds $(( ASSET_MAX_BYTES / 1048576 )) MiB transfer limit (curl exit 63)"
   fi
   if (( DL_RC != 0 )); then
     die "thumbnail fetch interrupted (curl exit $DL_RC)"
@@ -676,6 +697,9 @@ cmd_fetch() {
   fi
   if (( rc != 0 )); then
     rm -f "$tmp"
+    if (( rc == 63 )); then
+      die "download exceeds $(( ASSET_MAX_BYTES / 1048576 )) MiB transfer limit for $id (curl exit 63)"
+    fi
     die "download interrupted for $id (curl exit $rc)"
   fi
   if [[ $code == 403 ]]; then
