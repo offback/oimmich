@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" width="112" alt="oimmich"></p>
+<p align="center"><img src="docs/logo.png" width="144" alt="oimmich"></p>
 
 # oimmich for Omarchy
 
