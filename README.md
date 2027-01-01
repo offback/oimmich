@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="112" alt="oimmich"></p>
+
 # oimmich for Omarchy
 
 Turn your idle Omarchy desktop into a slideshow from your Immich library. Show
